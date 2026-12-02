@@ -1,0 +1,323 @@
+"""Core enterprise PostgreSQL ORM models (sys_*, kb_*, geo_*).
+
+All business tables carry org_id for strict multi-tenant isolation.
+Historical snapshots (kb_source_versions, geo_observations, geo_draft_revisions,
+sys_audit_logs) are append-only by design.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from backend.app.core.database import Base, JSONType, new_id, utc_now
+
+
+# ---------------------------------------------------------------------------
+# System / Multi-Tenant Enterprise Tables (sys_*)
+# ---------------------------------------------------------------------------
+
+
+class Organization(Base):
+    __tablename__ = "sys_organizations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("org"))
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    industry: Mapped[str] = mapped_column(String(64), nullable=False, default="medical_aesthetics_cn")
+    plan_tier: Mapped[str] = mapped_column(String(32), nullable=False, default="enterprise_trial")
+    max_seats: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
+    monthly_probe_quota: Mapped[int] = mapped_column(Integer, nullable=False, default=3000)
+    monthly_probe_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    monthly_token_quota: Mapped[int] = mapped_column(Integer, nullable=False, default=2_000_000)
+    monthly_token_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class User(Base):
+    __tablename__ = "sys_users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("usr"))
+    email: Mapped[str] = mapped_column(String(160), nullable=False, unique=True, index=True)
+    full_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class Membership(Base):
+    __tablename__ = "sys_memberships"
+    __table_args__ = (UniqueConstraint("org_id", "user_id", name="uq_sys_membership_org_user"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("mem"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=False, index=True)
+    # org_admin | operator | compliance_reviewer | viewer
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="operator")
+    allowed_project_ids: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class AuditLog(Base):
+    __tablename__ = "sys_audit_logs"
+    __table_args__ = (Index("ix_sys_audit_org_created", "org_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("aud"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    actor_user_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    detail: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class ModelCallLog(Base):
+    __tablename__ = "sys_model_calls"
+    __table_args__ = (Index("ix_sys_model_calls_org_created", "org_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("mcl"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    tier: Mapped[str] = mapped_column(String(16), nullable=False)  # fast | strong
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(80), nullable=False)
+    operation: Mapped[str] = mapped_column(String(64), nullable=False)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    outcome: Mapped[str] = mapped_column(String(24), nullable=False)  # ok | failed | timeout
+    error_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+# ---------------------------------------------------------------------------
+# GEO Projects & Brand Entity Profiles (geo_*)
+# ---------------------------------------------------------------------------
+
+
+class GeoProject(Base):
+    __tablename__ = "geo_projects"
+    __table_args__ = (Index("ix_geo_projects_org_city", "org_id", "city"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("prj"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    city: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    clinic_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    brand_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    brand_aliases: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    doctor_names: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    official_domains: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    competitors: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    domain_pack_id: Mapped[str] = mapped_column(String(64), nullable=False, default="medical_aesthetics_cn")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+
+# ---------------------------------------------------------------------------
+# Authoritative Medical Aesthetics Knowledge Base (kb_*)
+# ---------------------------------------------------------------------------
+
+
+class KnowledgeSource(Base):
+    __tablename__ = "kb_sources"
+    __table_args__ = (Index("ix_kb_sources_org_project", "org_id", "project_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("kbs"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    # 机构执业资质 | 主诊医生执业档案 | 正品仪器与药械授权 | 广审号与有效期凭证 | 项目适用边界与禁忌症
+    category: Mapped[str] = mapped_column(String(64), nullable=False)
+    current_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class KnowledgeSourceVersion(Base):
+    __tablename__ = "kb_source_versions"
+    __table_args__ = (UniqueConstraint("source_id", "version", name="uq_kb_source_version"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("kbv"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False, index=True)
+    source_id: Mapped[str] = mapped_column(String(36), ForeignKey("kb_sources.id"), nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_text: Mapped[str] = mapped_column(Text, nullable=False)
+    structured_meta: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    approval_number: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # draft | approved | expired | revoked
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="draft")
+    approved_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+# ---------------------------------------------------------------------------
+# Questions & Dual-Track Monitoring Evidence (geo_*)
+# ---------------------------------------------------------------------------
+
+
+class GeoQuestion(Base):
+    __tablename__ = "geo_questions"
+    __table_args__ = (Index("ix_geo_questions_org_project", "org_id", "project_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("qst"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False)
+    text: Mapped[str] = mapped_column(String(300), nullable=False)
+    city: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    service_line: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    intent: Mapped[str] = mapped_column(String(64), nullable=False, default="discovery")
+    priority: Mapped[str] = mapped_column(String(16), nullable=False, default="medium")  # high | medium | low
+    source_type: Mapped[str] = mapped_column(String(24), nullable=False, default="manual")  # manual | csv | fanout
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class GeoMonitorBatch(Base):
+    __tablename__ = "geo_monitor_batches"
+    __table_args__ = (Index("ix_geo_batches_org_project", "org_id", "project_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("bat"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False)
+    # api_auto | manual_app
+    capture_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="api_auto")
+    platforms: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    question_snapshot: Mapped[list[dict]] = mapped_column(JSONType, nullable=False, default=list)
+    # queued | running | completed | partial_failed | cancelled
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued")
+    total_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    valid_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class GeoObservation(Base):
+    __tablename__ = "geo_observations"
+    __table_args__ = (Index("ix_geo_obs_batch_platform", "batch_id", "platform"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("obs"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False, index=True)
+    batch_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_monitor_batches.id"), nullable=False)
+    question_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_questions.id"), nullable=False, index=True)
+    platform: Mapped[str] = mapped_column(String(32), nullable=False)
+    capture_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="api_auto")
+    model_version: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    web_search_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="ok")  # ok | failed
+    error_code: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    answer_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    citations: Mapped[list[dict]] = mapped_column(JSONType, nullable=False, default=list)
+    mentioned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    cited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    competitors_found: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    sentiment: Mapped[str] = mapped_column(String(24), nullable=False, default="neutral")
+    risk_level: Mapped[str] = mapped_column(String(16), nullable=False, default="none")  # none | p1 | p0
+    inaccurate_flag: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    inaccurate_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    raw_payload: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+# ---------------------------------------------------------------------------
+# Multi-Agent Optimization Workflow, Drafts & Publications (geo_*)
+# ---------------------------------------------------------------------------
+
+
+class GeoTask(Base):
+    __tablename__ = "geo_tasks"
+    __table_args__ = (Index("ix_geo_tasks_org_project", "org_id", "project_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("tsk"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False)
+    question_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_questions.id"), nullable=False)
+    current_step: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 0..5
+    # queued | running | blocked_missing_facts | awaiting_review | completed | paused | failed
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
+    draft_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    missing_facts: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    created_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class GeoTaskEvent(Base):
+    __tablename__ = "geo_task_events"
+    __table_args__ = (Index("ix_geo_task_events_task", "task_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("tev"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    task_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_tasks.id"), nullable=False)
+    agent_name: Mapped[str] = mapped_column(String(48), nullable=False)
+    step_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    payload: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class GeoDraft(Base):
+    __tablename__ = "geo_drafts"
+    __table_args__ = (Index("ix_geo_drafts_org_project", "org_id", "project_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("drf"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False)
+    question_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_questions.id"), nullable=False)
+    template_type: Mapped[str] = mapped_column(String(48), nullable=False, default="pdp_decision")
+    channel: Mapped[str] = mapped_column(String(32), nullable=False, default="official_web")
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    current_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # draft | in_review | approved | published
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="draft")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class GeoDraftRevision(Base):
+    __tablename__ = "geo_draft_revisions"
+    __table_args__ = (UniqueConstraint("draft_id", "revision", name="uq_geo_draft_revision"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("drv"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False, index=True)
+    draft_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_drafts.id"), nullable=False, index=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    body_md: Mapped[str] = mapped_column(Text, nullable=False)
+    source_snapshots: Mapped[list[dict]] = mapped_column(JSONType, nullable=False, default=list)
+    guardrail_report: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    created_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
+    approved_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class GeoPublication(Base):
+    __tablename__ = "geo_publications"
+    __table_args__ = (Index("ix_geo_publications_org_draft", "org_id", "draft_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("pub"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    draft_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_drafts.id"), nullable=False)
+    revision_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_draft_revisions.id"), nullable=False)
+    channel: Mapped[str] = mapped_column(String(32), nullable=False)
+    published_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    recorded_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)

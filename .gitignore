@@ -1,0 +1,32 @@
+# Secrets & local runtime
+.env
+.env.local
+.env.*.local
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pytest-tmp/
+*.egg-info/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Local data, logs & archives (never commit local DB or zip backups)
+data/
+tmp/
+*.sqlite3
+*.db
+*.log
+*.zip
+*.tar.gz
+
+# OS & IDE personal state
+.DS_Store
+Thumbs.db
+.vscode/*.local.json

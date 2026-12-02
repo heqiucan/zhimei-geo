@@ -1,0 +1,86 @@
+import { useState, type FormEvent } from 'react';
+import { Lock } from 'lucide-react';
+import { api, setStoredToken } from '../../api/client';
+import type { AuthSession } from '../../api/types';
+
+interface LoginPageProps {
+  onSuccess: (session: AuthSession) => void;
+}
+
+export default function LoginPage({ onSuccess }: LoginPageProps) {
+  const [email, setEmail] = useState('admin@demo-clinic.local');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError('');
+    setSubmitting(true);
+    try {
+      const result = await api.login(email, password);
+      setStoredToken(result.access_token);
+      onSuccess({ user: result.user, organization: result.organization });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '登录失败，请检查账号密码。');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="login-shell">
+      <form className="card login-card" onSubmit={handleSubmit}>
+        <div className="brand-bar" style={{ marginBottom: 20 }}>
+          <div className="brand-mark">G</div>
+          <div className="brand-meta">
+            <strong>智媒 GEO · 医美企业版</strong>
+            <span>国内医美集团 AI 搜索可见性与合规优化平台</span>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="field">
+            <label htmlFor="login-email">企业邮箱</label>
+            <input
+              id="login-email"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="admin@demo-clinic.local"
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="login-password">密码</label>
+            <input
+              id="login-password"
+              type="password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="请输入密码"
+            />
+          </div>
+
+          {error && (
+            <div className="alert error" role="alert">
+              {error}
+            </div>
+          )}
+
+          <button className="btn primary" type="submit" disabled={submitting}>
+            <Lock size={15} />
+            {submitting ? '登录中...' : '登录企业工作台'}
+          </button>
+
+          <p className="muted" style={{ margin: 0 }}>
+            本机演示初始化后可使用 <code>admin@demo-clinic.local</code> /{' '}
+            <code>Demo@2026</code>（仅虚构演示集团）。
+          </p>
+        </div>
+      </form>
+    </div>
+  );
+}

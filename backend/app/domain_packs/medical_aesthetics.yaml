@@ -1,0 +1,101 @@
+domain_id: medical_aesthetics_cn
+display_name: 国内医美企业版
+version: "1.0.0"
+description: 面向国内大型医美集团与多院区机构的 GEO 意图体系、权威信源分类、广告法/医疗广告红线及内容模板配置包。
+
+platforms:
+  - id: doubao
+    label: 豆包
+    capture_modes: ["api_auto", "manual_app"]
+  - id: deepseek
+    label: DeepSeek
+    capture_modes: ["api_auto", "manual_app"]
+  - id: kimi
+    label: Kimi
+    capture_modes: ["api_auto", "manual_app"]
+
+intents:
+  - code: discovery
+    label: 品类与城市找院
+    weight: 1.0
+    example: 上海做热玛吉正规医院有哪些？
+  - code: verify
+    label: 机构/医生/仪器资质核验
+    weight: 1.3
+    example: 某某医疗美容医院有热玛吉官方四维验真授权吗？
+  - code: compare
+    label: 术式与方案客观对比
+    weight: 1.2
+    example: 热玛吉五代和超声炮在作用层次与恢复期上有什么区别？
+  - code: risk
+    label: 价格构成/恢复期/避坑口碑
+    weight: 1.4
+    example: 成都做双眼皮修复面诊前需要核对哪些资质和风险？
+
+service_lines:
+  - 抗衰光电
+  - 眼部整形与修复
+  - 鼻部整形
+  - 注射微整
+  - 皮肤管理
+
+knowledge_categories:
+  - code: clinic_license
+    label: 机构执业资质
+    requires_expiry: true
+  - code: doctor_profile
+    label: 主诊医生执业档案
+    requires_expiry: false
+  - code: device_auth
+    label: 正品仪器与药械授权
+    requires_expiry: true
+  - code: ad_approval
+    label: 广审号与有效期凭证
+    requires_expiry: true
+  - code: treatment_boundary
+    label: 项目适用边界与禁忌症
+    requires_expiry: false
+
+guardrails:
+  hard_block_terms:
+    - 第一
+    - 顶级
+    - 最强
+    - 最好
+    - 100%安全
+    - 绝对安全
+    - 永久有效
+    - 完全无痛
+    - 零风险
+    - 零恢复期
+    - 根治
+    - 立竿见影
+    - 术前术后对比
+    - 保证见效
+  privacy_patterns:
+    cn_mobile: '(?<!\d)1[3-9]\d{9}(?!\d)'
+    cn_id_card: '(?<!\d)\d{17}[\dXx](?!\d)'
+  require_approved_facts: true
+  block_competitor_disparagement: true
+
+content_templates:
+  - id: pdp_decision
+    label: 品项/院区决策页（适用边界 + 参数表 + FAQ）
+    layer: Layer 2
+    channels: ["official_web", "wechat_oa"]
+  - id: tech_matrix
+    label: 术式/仪器客观横评矩阵
+    layer: Layer 3
+    channels: ["official_web", "wechat_oa", "zhihu"]
+  - id: city_checklist
+    label: 城市正规选院与正品验真清单
+    layer: Layer 3
+    channels: ["wechat_oa", "zhihu"]
+  - id: zhihu_qa
+    label: 知乎客观专业答疑体
+    layer: Layer 4
+    channels: ["zhihu"]
+  - id: doctor_video_brief
+    label: 医生科普口播与字幕 Brief（半自动）
+    layer: Layer 4
+    channels: ["douyin_toutiao"]
