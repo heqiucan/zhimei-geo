@@ -1,32 +1,32 @@
-"""GEO visibility & citation map reporting routes (A-line owned; Sprint 0 stub)."""
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+"""GEO visibility & citation map reporting HTTP routes (A-line owned)."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
-from backend.app.core.models import GeoProject
 from backend.app.core.security import CurrentUser, get_current_user
+from backend.app.modules.geo_reports import service
+from backend.app.modules.geo_reports.schemas import MarkdownReportResponse, ReportSummaryResponse
 
 router = APIRouter(prefix="/api/v1/geo/projects/{project_id}/reports", tags=["geo-reports"])
 
 
-@router.get("/summary")
+@router.get("/summary", response_model=ReportSummaryResponse)
 def report_summary(
     project_id: str,
+    capture_mode: str | None = Query(default=None),
     current: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> dict:
-    project = db.scalar(
-        select(GeoProject).where(GeoProject.id == project_id, GeoProject.org_id == current.org_id)
-    )
-    if project is None or not current.can_access_project(project.id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到对应 GEO 项目。")
+) -> ReportSummaryResponse:
+    return service.build_report_summary(db, current, project_id, capture_mode=capture_mode)
 
-    return {
-        "implementation_status": "foundation_ready",
-        "project_id": project.id,
-        "mention_rate": None,
-        "citation_rate": None,
-        "p0_misstatement_count": 0,
-        "note": "尚无真实监测批次；缺失样本不补填 0%，未接入自动成交归因。",
-    }
+
+@router.get("/export/markdown", response_model=MarkdownReportResponse)
+def export_markdown(
+    project_id: str,
+    capture_mode: str | None = Query(default=None),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MarkdownReportResponse:
+    return service.export_markdown_report(db, current, project_id, capture_mode=capture_mode)

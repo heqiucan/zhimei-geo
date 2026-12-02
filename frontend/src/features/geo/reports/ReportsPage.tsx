@@ -1,93 +1,52 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Calculator, Download, Globe2, Printer, ShieldCheck } from 'lucide-react';
-import type { GeoProject } from '../../../api/types';
-import { PlatformVisibilityCard, PreviewTag } from '../../../shared/geoComponents';
+import { api } from '../../../api/client';
+import type { GeoProject, ReportSummaryResponse } from '../../../api/types';
+import { PlatformVisibilityCard } from '../../../shared/geoComponents';
 import { downloadTextFile } from '../../../shared/geoPreviewData';
 import { useGeoStore } from '../../../shared/geoStore';
 
 export default function ReportsPage({ project }: { project: GeoProject }) {
-  const { getProjectData, notify } = useGeoStore();
-  const data = getProjectData(project);
+  const { notify } = useGeoStore();
+  const [report, setReport] = useState<ReportSummaryResponse | null>(null);
+  const [captureMode, setCaptureMode] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
-  const [crmLeads, setCrmLeads] = useState('18');
-  const [crmVisits, setCrmVisits] = useState('7');
-  const [crmRevenue, setCrmRevenue] = useState('84000');
-  const [geoCost, setGeoCost] = useState('15000');
+  // Institution CRM ROI backfill inputs (manual, never fabricated)
+  const [crmLeads, setCrmLeads] = useState('');
+  const [crmVisits, setCrmVisits] = useState('');
+  const [crmRevenue, setCrmRevenue] = useState('');
+  const [geoCost, setGeoCost] = useState('');
 
-  const validObs = data.observations.filter((o) => o.status === 'ok');
-  const mentions = validObs.filter((o) => o.mentioned).length;
-  const citations = validObs.filter((o) => o.cited).length;
-  const p0Count = validObs.filter((o) => o.risk_level === 'p0').length;
-  const mentionRate = validObs.length ? Math.round((mentions / validObs.length) * 100) : null;
-  const citeRate = validObs.length ? Math.round((citations / validObs.length) * 100) : null;
-
-  // Dynamically aggregate AI citation source map from live/preview observations
-  const citationMap = useMemo(() => {
-    const counts = new Map<string, { label: string; count: number; platforms: Set<string> }>();
-    for (const obs of validObs) {
-      for (const c of obs.citations) {
-        const key = `${c.channel_label} (${c.domain})`;
-        const cur = counts.get(key) || { label: key, count: 0, platforms: new Set<string>() };
-        cur.count += 1;
-        cur.platforms.add(obs.platform);
-        counts.set(key, cur);
-      }
+  const loadReport = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      setReport(await api.reportSummary(project.id, captureMode || undefined));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载报告失败');
+    } finally {
+      setLoading(false);
     }
-    const total = Array.from(counts.values()).reduce((s, x) => s + x.count, 0) || 1;
-    return Array.from(counts.values())
-      .sort((a, b) => b.count - a.count)
-      .map((item) => ({
-        channel: item.label,
-        count: item.count,
-        share: Math.round((item.count / total) * 100),
-        platforms: Array.from(item.platforms).join(' / '),
-      }));
-  }, [validObs]);
+  }, [project.id, captureMode]);
 
-  // Dynamically compute competitor SOV from observations
-  const sovList = useMemo(() => {
-    const denom = validObs.length || 1;
-    const rows = [
-      {
-        name: `${project.brand_name}（我方）`,
-        rate: validObs.length ? Math.round((mentions / denom) * 100) : 0,
-        isSelf: true,
-      },
-      ...project.competitors.map((comp) => {
-        const hit = validObs.filter((o) => o.competitors_found.includes(comp)).length;
-        return {
-          name: comp,
-          rate: validObs.length ? Math.round((hit / denom) * 100) : 0,
-          isSelf: false,
-        };
-      }),
-    ];
-    return rows.sort((a, b) => b.rate - a.rate);
-  }, [validObs, mentions, project]);
+  useEffect(() => {
+    void loadReport();
+  }, [loadReport]);
 
   const revNum = Number(crmRevenue) || 0;
   const costNum = Number(geoCost) || 0;
   const roiRatio = costNum > 0 && revNum > 0 ? (revNum / costNum).toFixed(2) : null;
 
-  const exportMarkdownReport = () => {
-    const lines = [
-      `# ${project.name} · 医美 AI 认知与可见性体检报告`,
-      '',
-      '> 说明：当前为前端联动预览报告；失败样本已剔除分母，ROI 为机构 CRM 手工回填口径。',
-      '',
-      `- 所属城市/院区：${project.city || '未填'} / ${project.clinic_name || project.brand_name}`,
-      `- 最新批次有效样本：${validObs.length} / ${data.observations.length}`,
-      `- 品牌提及率：${mentionRate === null ? '—' : `${mentionRate}%`} ｜ 来源引用率：${citeRate === null ? '—' : `${citeRate}%`} ｜ P0 疑似误述：${p0Count} 条`,
-      '',
-      '## AI 引用信源地图（渠道投放指导）',
-      ...citationMap.map((c) => `- ${c.channel}：占比 ${c.share}%（高频平台：${c.platforms}）`),
-      '',
-      '## 机构 CRM 回填 GEO ROI（手工回填口径）',
-      `- AI 来源咨询：${crmLeads} ｜ 到院：${crmVisits} ｜ 到院成交：¥${revNum.toLocaleString()} ｜ 总投入：¥${costNum.toLocaleString()}`,
-      `- 可归因 ROI：${roiRatio ? `${roiRatio}x` : '暂不可计算'}`,
-    ].join('\n');
-    downloadTextFile(`${project.brand_name}-医美GEO体检报告.md`, lines, 'text/markdown;charset=utf-8');
-    notify('体检报告 Markdown 已开始下载。');
+  const exportMarkdown = async () => {
+    try {
+      const res = await api.exportReportMarkdown(project.id, captureMode || undefined);
+      downloadTextFile(res.filename, res.content_md, 'text/markdown;charset=utf-8');
+      notify('体检报告 Markdown 已生成下载。');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '导出失败');
+    }
   };
 
   return (
@@ -97,18 +56,30 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <h2>可见性体检报告与 AI 引用信源地图</h2>
-              <PreviewTag label="A 线 · 随问题监测实时聚合" />
+              <span className="badge good">PostgreSQL 真实监测数据聚合</span>
             </div>
             <p className="muted" style={{ margin: '6px 0 0' }}>
-              {project.city} · {project.clinic_name || project.brand_name} ｜ 有效样本 {validObs.length}/{data.observations.length} · 品牌提及率 {mentionRate === null ? '—' : `${mentionRate}%`}
+              {project.city} · {project.clinic_name || project.brand_name} ｜ 有效样本{' '}
+              {report?.valid_observations ?? 0}/{report?.total_observations ?? 0} · 品牌提及率{' '}
+              {report && report.mention_rate !== null ? `${report.mention_rate}%` : '—'}
             </p>
           </div>
           <div className="no-print" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <select
+              className="filter-select"
+              aria-label="按采集轨道筛选口径"
+              value={captureMode}
+              onChange={(e) => setCaptureMode(e.target.value)}
+            >
+              <option value="">全部采集轨道</option>
+              <option value="api_auto">仅官方 API 轨道</option>
+              <option value="manual_app">仅 C 端 App 人工轨道</option>
+            </select>
             <button type="button" className="btn" onClick={() => window.print()}>
               <Printer size={15} />
               白底打印 / 另存 PDF
             </button>
-            <button type="button" className="btn primary" onClick={exportMarkdownReport}>
+            <button type="button" className="btn primary" onClick={exportMarkdown}>
               <Download size={15} />
               导出体检报告 (.md)
             </button>
@@ -116,105 +87,113 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
         </div>
       </section>
 
-      <div className="grid-2">
-        <PlatformVisibilityCard observations={data.observations} />
+      {error && <div className="alert error">{error}</div>}
+      {loading && !report ? (
+        <div className="card muted">正在聚合真实监测报告...</div>
+      ) : (
+        <>
+          <div className="grid-2">
+            <PlatformVisibilityCard metrics={report?.platform_breakdown || []} />
 
-        <section className="card">
-          <div className="section-head" style={{ marginBottom: 14 }}>
-            <h3>AI 引用信源地图（Layer 4 渠道投放指南）</h3>
-            <Globe2 size={16} color="var(--accent)" />
-          </div>
-          <div className="bar-list">
-            {citationMap.map((item) => (
-              <div key={item.channel} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div className="section-head" style={{ fontSize: 13 }}>
-                  <strong>{item.channel}</strong>
-                  <span className="muted">
-                    {item.platforms} · <strong>{item.share}%</strong>
-                  </span>
-                </div>
-                <div className="bar-track">
-                  <span className="bar-fill brand" style={{ width: `${item.share}%` }} />
-                </div>
+            <section className="card">
+              <div className="section-head" style={{ marginBottom: 14 }}>
+                <h3>AI 引用信源地图（Layer 4 渠道投放指南）</h3>
+                <Globe2 size={16} color="var(--accent)" />
               </div>
-            ))}
-          </div>
-          <p className="muted" style={{ marginBottom: 0, marginTop: 14 }}>
-            数据来源于所有有效回答的引用域名聚合，直接指导市场部将合规内容投向高引平台。
-          </p>
-        </section>
-      </div>
-
-      <div className="grid-2">
-        <section className="card">
-          <div className="section-head" style={{ marginBottom: 14 }}>
-            <h3>同题集竞品可见性对照（Share of Voice）</h3>
-            <span className="muted">基于 {validObs.length} 个有效样本</span>
-          </div>
-          <div className="bar-list">
-            {sovList.map((row) => (
-              <div key={row.name} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div className="section-head" style={{ fontSize: 13 }}>
-                  <strong>{row.name}</strong>
-                  <strong>{row.rate}%</strong>
+              {!report || report.citation_map.length === 0 ? (
+                <div className="muted" style={{ padding: '18px 0' }}>
+                  当前监测证据中尚无外部引用链接。录入含链接的回答或跑联网探测后自动生成渠道排行。
                 </div>
-                <div className="bar-track">
-                  <span
-                    className={`bar-fill ${row.isSelf ? '' : 'competitor'}`}
-                    style={{ width: `${row.rate}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="card">
-          <div className="section-head" style={{ marginBottom: 12 }}>
-            <h3>多批次复测历史对比</h3>
-            <span className="muted">同基准题集</span>
-          </div>
-          <div className="table-scroll">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>批次</th>
-                  <th>时间</th>
-                  <th>有效/全部</th>
-                  <th>提及率</th>
-                  <th>引用率</th>
-                  <th>P0误述</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.batches.map((b, idx) => {
-                  const isLatest = idx === data.batches.length - 1;
-                  return (
-                    <tr key={b.id}>
-                      <td>{b.label}</td>
-                      <td className="muted">{b.created_at}</td>
-                      <td>
-                        {isLatest ? `${validObs.length}/${data.observations.length}` : `${b.valid_count}/${b.total_count}`}
-                      </td>
-                      <td>
-                        <strong>
-                          {isLatest ? (mentionRate === null ? '—' : `${mentionRate}%`) : `${b.mention_rate}%`}
-                        </strong>
-                      </td>
-                      <td>{isLatest ? (citeRate === null ? '—' : `${citeRate}%`) : `${b.citation_rate}%`}</td>
-                      <td>
-                        <span className={`badge ${(isLatest ? p0Count : b.p0_count) > 0 ? 'danger' : 'good'}`}>
-                          {isLatest ? p0Count : b.p0_count}
+              ) : (
+                <div className="bar-list">
+                  {report.citation_map.map((item) => (
+                    <div key={item.channel} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div className="section-head" style={{ fontSize: 13 }}>
+                        <strong>{item.channel}</strong>
+                        <span className="muted">
+                          {item.platforms.join(' / ')} · <strong>{item.share}%</strong> ({item.count}次)
                         </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      </div>
+                      <div className="bar-track">
+                        <span className="bar-fill brand" style={{ width: `${item.share}%` }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
-        </section>
-      </div>
+
+          <div className="grid-2">
+            <section className="card">
+              <div className="section-head" style={{ marginBottom: 14 }}>
+                <h3>同题集竞品可见性对照（Share of Voice）</h3>
+                <span className="muted">基于 {report?.valid_observations ?? 0} 个有效样本</span>
+              </div>
+              <div className="bar-list">
+                {(report?.sov_list || []).map((row) => (
+                  <div key={row.name} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div className="section-head" style={{ fontSize: 13 }}>
+                      <strong>{row.name}</strong>
+                      <strong>{row.rate === null ? '—' : `${row.rate}%`}</strong>
+                    </div>
+                    <div className="bar-track">
+                      <span
+                        className={`bar-fill ${row.is_self ? '' : 'competitor'}`}
+                        style={{ width: `${row.rate ?? 0}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="card">
+              <div className="section-head" style={{ marginBottom: 12 }}>
+                <h3>多批次复测历史对比</h3>
+                <span className="muted">真实落库批次</span>
+              </div>
+              <div className="table-scroll">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>轨道</th>
+                      <th>时间</th>
+                      <th>有效/全部</th>
+                      <th>提及率</th>
+                      <th>引用率</th>
+                      <th>P0误述</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(report?.batch_trends || []).map((b) => (
+                      <tr key={b.id}>
+                        <td>
+                          <span className={`badge ${b.capture_mode === 'manual_app' ? 'info' : ''}`}>
+                            {b.capture_mode === 'manual_app' ? 'C 端人工' : '官方 API'}
+                          </span>
+                        </td>
+                        <td className="muted">{b.created_at.slice(5, 16).replace('T', ' ')}</td>
+                        <td>{b.valid_count}/{b.total_count}</td>
+                        <td><strong>{b.mention_rate === null ? '—' : `${b.mention_rate}%`}</strong></td>
+                        <td>{b.citation_rate === null ? '—' : `${b.citation_rate}%`}</td>
+                        <td>
+                          <span className={`badge ${b.p0_count > 0 ? 'danger' : 'good'}`}>
+                            {b.p0_count}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {(report?.batch_trends.length || 0) === 0 && (
+                  <div className="muted" style={{ padding: 16, textAlign: 'center' }}>尚无监测批次记录。</div>
+                )}
+              </div>
+            </section>
+          </div>
+        </>
+      )}
 
       <section className="card">
         <div className="section-head" style={{ marginBottom: 14 }}>
@@ -228,19 +207,19 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
         <div className="grid-3" style={{ marginBottom: 14 }}>
           <div className="field">
             <label>标注“AI 推荐来源”咨询数</label>
-            <input type="number" min={0} value={crmLeads} onChange={(e) => setCrmLeads(e.target.value)} />
+            <input type="number" min={0} placeholder="填 CRM 真实统计" value={crmLeads} onChange={(e) => setCrmLeads(e.target.value)} />
           </div>
           <div className="field">
             <label>AI 来源实际到院人数</label>
-            <input type="number" min={0} value={crmVisits} onChange={(e) => setCrmVisits(e.target.value)} />
+            <input type="number" min={0} placeholder="填 CRM 真实统计" value={crmVisits} onChange={(e) => setCrmVisits(e.target.value)} />
           </div>
           <div className="field">
             <label>AI 来源到院成交额（元）</label>
-            <input type="number" min={0} value={crmRevenue} onChange={(e) => setCrmRevenue(e.target.value)} />
+            <input type="number" min={0} placeholder="例如：84000" value={crmRevenue} onChange={(e) => setCrmRevenue(e.target.value)} />
           </div>
           <div className="field">
             <label>本期 GEO 软件与内容总投入（元）</label>
-            <input type="number" min={0} value={geoCost} onChange={(e) => setGeoCost(e.target.value)} />
+            <input type="number" min={0} placeholder="例如：15000" value={geoCost} onChange={(e) => setGeoCost(e.target.value)} />
           </div>
           <div className="card" style={{ background: 'var(--surface-elevated)', padding: 14 }}>
             <div className="muted">可归因 GEO ROI（CRM 口径）</div>
@@ -252,9 +231,7 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
 
         <div className="alert" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <ShieldCheck size={16} color="var(--good)" />
-          <span className="muted">
-            归因边界说明：外部 AI 平台不回传成交数据，品牌提及不等于获客，发布登记不等于收录；上述 ROI 仅依据机构自行录入的 CRM 咨询/到院来源统计计算。
-          </span>
+          <span className="muted">{report?.note}</span>
         </div>
       </section>
     </>

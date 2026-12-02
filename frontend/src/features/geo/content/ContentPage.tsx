@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -12,124 +12,201 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
-import type { GeoProject } from '../../../api/types';
-import { PreviewTag } from '../../../shared/geoComponents';
-import {
-  CHANNEL_LABELS,
-  scanMedicalTextLocal,
-  type ChannelType,
-  type PreviewDraft,
-} from '../../../shared/geoPreviewData';
+import { api } from '../../../api/client';
+import type { GeoProject, UserProfile, WorkflowDraftItem } from '../../../api/types';
+import { CHANNEL_LABELS, scanMedicalTextLocal, type ChannelType } from '../../../shared/geoPreviewData';
 import { useGeoStore } from '../../../shared/geoStore';
 
-const STATUS_LABELS: Record<PreviewDraft['status'], string> = {
+const STATUS_LABELS: Record<string, string> = {
   draft: '草稿编辑中',
   in_review: '待合规终审',
   approved: '已签发可发布',
   published: '已登记发布',
 };
 
-export default function ContentPage({ project }: { project: GeoProject }) {
-  const {
-    getProjectData,
-    updateDraftBody,
-    saveDraftRevision,
-    approveDraft,
-    addPublication,
-    focusedDraftId,
-    setFocusedDraftId,
-    notify,
-  } = useGeoStore();
-  const { drafts } = getProjectData(project);
+export default function ContentPage({
+  project,
+  userRole,
+}: {
+  project: GeoProject;
+  userRole: UserProfile['role'];
+}) {
+  const { focusedDraftId, setFocusedDraftId, notify } = useGeoStore();
+  const [drafts, setDrafts] = useState<WorkflowDraftItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
-  const [activeId, setActiveId] = useState<string>(() => focusedDraftId || drafts[0]?.id || '');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [activeChannel, setActiveChannel] = useState<ChannelType>('official_web');
+  const [activeId, setActiveId] = useState<string>('');
+  const [editorBody, setEditorBody] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [showDiff, setShowDiff] = useState(false);
-  const [newPubChannel, setNewPubChannel] = useState<ChannelType>('zhihu');
+  const [newPubChannel, setNewPubChannel] = useState<ChannelType>('official_web');
   const [newPubUrl, setNewPubUrl] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const canReview = userRole === 'org_admin' || userRole === 'compliance_reviewer';
+
+  const loadDrafts = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const list = await api.listWorkflowDrafts(project.id);
+      setDrafts(list);
+      if (focusedDraftId && list.some((d) => d.id === focusedDraftId)) {
+        const picked = list.find((d) => d.id === focusedDraftId)!;
+        setActiveId(picked.id);
+        setEditorBody(picked.body_md);
+        setFocusedDraftId('');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载内容草稿失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [project.id, focusedDraftId, setFocusedDraftId]);
 
   useEffect(() => {
-    if (focusedDraftId && drafts.some((d) => d.id === focusedDraftId)) {
-      setActiveId(focusedDraftId);
-      setFocusedDraftId('');
-    }
-  }, [focusedDraftId, drafts, setFocusedDraftId]);
+    void loadDrafts();
+  }, [loadDrafts]);
 
   const activeDraft = drafts.find((d) => d.id === activeId) || null;
-  const currentBody = activeDraft ? activeDraft.channel_bodies[activeChannel] : '';
-  const previousBody = activeDraft?.previous_bodies?.[activeChannel] || '';
-  const guardrail = useMemo(() => scanMedicalTextLocal(currentBody), [currentBody]);
+  const openDraft = (draft: WorkflowDraftItem) => {
+    setActiveId(draft.id);
+    setEditorBody(draft.body_md);
+    setShowDiff(false);
+  };
 
-  const filteredDrafts = drafts.filter((d) => statusFilter === 'all' || d.status === statusFilter);
+  const liveGuardrail = useMemo(() => scanMedicalTextLocal(editorBody), [editorBody]);
+  const dirty = activeDraft ? editorBody !== activeDraft.body_md : false;
 
-  const handleAddPublication = (e: FormEvent) => {
+  const handleSaveRevision = async () => {
+    if (!activeDraft || !editorBody.trim()) return;
+    setBusy(true);
+    setError('');
+    try {
+      const updated = await api.createDraftRevision(project.id, activeDraft.id, {
+        body_md: editorBody,
+      });
+      setDrafts((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      setEditorBody(updated.body_md);
+      notify(`已保存不可变修订版 v${updated.current_revision} 到 PostgreSQL。`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存修订版失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApprove = async () => {
+    if (!activeDraft || !liveGuardrail.passed) return;
+    setBusy(true);
+    setError('');
+    try {
+      let target = activeDraft;
+      if (dirty) {
+        target = await api.createDraftRevision(project.id, activeDraft.id, { body_md: editorBody });
+      }
+      const approved = await api.approveWorkflowDraft(project.id, target.id);
+      setDrafts((prev) => prev.map((d) => (d.id === approved.id ? approved : d)));
+      setEditorBody(approved.body_md);
+      notify(`已通过医美红线终审签发 v${approved.current_revision}，审计日志已留痕。`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '签发失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddPublication = async (e: FormEvent) => {
     e.preventDefault();
     if (!activeDraft || !newPubUrl.trim()) return;
-    addPublication(project, activeDraft.id, newPubChannel, newPubUrl);
-    setNewPubUrl('');
+    setBusy(true);
+    setError('');
+    try {
+      const updated = await api.recordDraftPublication(project.id, activeDraft.id, {
+        channel: newPubChannel,
+        published_url: newPubUrl.trim(),
+      });
+      setDrafts((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      setNewPubUrl('');
+      notify('外部发布 URL 已登记落库（待下一复测周期验证收录变化）。');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '登记发布链接失败');
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const copyCurrentBody = () => {
-    navigator.clipboard?.writeText(currentBody).catch(() => {});
-    notify(`已复制「${CHANNEL_LABELS[activeChannel]}」正文到剪贴板。`);
-  };
+  const filteredDrafts = drafts.filter((d) => statusFilter === 'all' || d.status === statusFilter);
 
   if (!activeDraft) {
     return (
       <section className="card">
         <div className="section-head" style={{ marginBottom: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <h2>GEO 信源内容台账</h2>
-            <PreviewTag label="B 线 · 实时医美合规护栏" />
+            <h2>GEO 信源内容台账与双栏合规审校台</h2>
+            <span className="badge good">已接入 PostgreSQL + 红线硬门禁</span>
           </div>
-          <select
-            className="filter-select"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-          >
+          <select className="filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             <option value="all">全部状态 ({drafts.length})</option>
             <option value="in_review">待合规终审</option>
             <option value="approved">已签发可发布</option>
             <option value="published">已登记发布</option>
           </select>
         </div>
-        <div className="table-scroll">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>内容标题</th>
-                <th>医美模板</th>
-                <th>修订版</th>
-                <th>事实快照</th>
-                <th>已登记渠道</th>
-                <th>状态</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredDrafts.map((draft) => (
-                <tr key={draft.id}>
-                  <td><strong>{draft.title}</strong></td>
-                  <td className="muted">{draft.template_label}</td>
-                  <td><span className="badge">v{draft.revision}</span></td>
-                  <td>{draft.source_snapshots.length} 份锁定快照</td>
-                  <td>{draft.publications.length} 个链接</td>
-                  <td>
-                    <span className={`badge ${draft.status === 'approved' || draft.status === 'published' ? 'good' : 'warn'}`}>
-                      {STATUS_LABELS[draft.status]}
-                    </span>
-                  </td>
-                  <td>
-                    <button type="button" className="btn primary" onClick={() => setActiveId(draft.id)}>
-                      进入双栏审校台
-                    </button>
-                  </td>
+
+        {error && <div className="alert error" style={{ marginBottom: 12 }}>{error}</div>}
+
+        {loading && drafts.length === 0 ? (
+          <div className="muted" style={{ padding: 20 }}>正在加载内容台账...</div>
+        ) : filteredDrafts.length === 0 ? (
+          <div className="muted" style={{ padding: 24, textAlign: 'center' }}>
+            尚无内容草稿。请先前往「诊断优化」执行五步流水线生成带事实快照的医美合规稿件。
+          </div>
+        ) : (
+          <div className="table-scroll">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>内容标题</th>
+                  <th>模板 / 渠道</th>
+                  <th>修订版</th>
+                  <th>事实快照</th>
+                  <th>护栏状态</th>
+                  <th>发布链接</th>
+                  <th>状态</th>
+                  <th>操作</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {filteredDrafts.map((draft) => (
+                  <tr key={draft.id}>
+                    <td><strong>{draft.title}</strong></td>
+                    <td className="muted">{draft.template_type} · {draft.channel}</td>
+                    <td><span className="badge">v{draft.current_revision}</span></td>
+                    <td>{draft.source_snapshots.length} 份锁定快照</td>
+                    <td>
+                      <span className={`badge ${draft.guardrail_report.passed ? 'good' : 'danger'}`}>
+                        {draft.guardrail_report.passed ? '0 拦截' : `${draft.guardrail_report.block_count || 1} 项拦截`}
+                      </span>
+                    </td>
+                    <td>{draft.publications.length} 个</td>
+                    <td>
+                      <span className={`badge ${draft.status === 'approved' || draft.status === 'published' ? 'good' : 'warn'}`}>
+                        {STATUS_LABELS[draft.status] || draft.status}
+                      </span>
+                    </td>
+                    <td>
+                      <button type="button" className="btn primary" onClick={() => openDraft(draft)}>
+                        进入双栏审校台
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
     );
   }
@@ -141,127 +218,109 @@ export default function ContentPage({ project }: { project: GeoProject }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <button type="button" className="btn" onClick={() => setActiveId('')}>
               <ArrowLeft size={14} />
-              返回列表 ({drafts.length})
+              返回台账 ({drafts.length})
             </button>
             <div>
               <strong>{activeDraft.title}</strong>
               <div className="muted">
-                {activeDraft.template_label} · 修订版 v{activeDraft.revision}
+                {activeDraft.template_type} · {activeDraft.channel} · 修订版 v{activeDraft.current_revision}
               </div>
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span className={`badge ${activeDraft.status === 'approved' || activeDraft.status === 'published' ? 'good' : 'warn'}`}>
-              {STATUS_LABELS[activeDraft.status]}
+              {STATUS_LABELS[activeDraft.status] || activeDraft.status}
             </span>
             <button type="button" className="btn" onClick={() => setShowDiff((v) => !v)}>
               <GitCompareArrows size={14} />
               {showDiff ? '收起版本对比' : '版本对比'}
             </button>
+            <button type="button" className="btn" disabled={busy || !dirty} onClick={handleSaveRevision}>
+              <Save size={14} />
+              存为新修订版
+            </button>
             <button
               type="button"
               className="btn"
-              onClick={() => saveDraftRevision(project, activeDraft.id, activeChannel)}
+              onClick={() => {
+                navigator.clipboard?.writeText(editorBody).catch(() => {});
+                notify('正文已复制到剪贴板。');
+              }}
             >
-              <Save size={14} />
-              存为新版本
-            </button>
-            <button type="button" className="btn" onClick={copyCurrentBody}>
               <Copy size={14} />
-              复制稿件
+              复制
             </button>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={!guardrail.passed}
-              title={guardrail.passed ? '通过红线检查，可签发' : '存在未消除的医美红线拦截，禁止签发'}
-              onClick={() => approveDraft(project, activeDraft.id)}
-            >
-              <FileCheck2 size={15} />
-              {guardrail.passed ? '合规终审签发' : '存在红线 · 禁止签发'}
-            </button>
+            {canReview && (
+              <button
+                type="button"
+                className="btn primary"
+                disabled={busy || !liveGuardrail.passed}
+                onClick={handleApprove}
+              >
+                <FileCheck2 size={15} />
+                {liveGuardrail.passed ? '合规终审签发' : '存在红线 · 禁止签发'}
+              </button>
+            )}
           </div>
         </div>
       </section>
 
-      <div className="split-review">
-        {/* Left pane: Multi-channel editor */}
-        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="section-head">
-            <h3 style={{ margin: 0 }}>一鱼多吃 · 多渠道合规稿件编辑</h3>
-            <PreviewTag label="可改稿测试右侧实时红线拦截" />
-          </div>
+      {error && <div className="alert error">{error}</div>}
 
-          <div className="chip-row">
-            {(Object.keys(CHANNEL_LABELS) as ChannelType[]).map((ch) => (
-              <button
-                key={ch}
-                type="button"
-                className={`chip ${activeChannel === ch ? 'active' : ''}`}
-                onClick={() => setActiveChannel(ch)}
-              >
-                {CHANNEL_LABELS[ch]}
-              </button>
-            ))}
-          </div>
+      <div className="split-review">
+        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <h3 style={{ margin: 0 }}>Markdown 正文编辑（不可变版本留痕）</h3>
 
           {showDiff && (
             <div className="diff-box">
               <div className="alert">
-                <div className="muted" style={{ marginBottom: 6 }}>上一修订版对照</div>
-                <pre className="code-block" style={{ maxHeight: 200 }}>
-                  {previousBody || '当前为首个版本（修改后点击“存为新版本”即可保留上一版对比）。'}
+                <div className="muted" style={{ marginBottom: 6 }}>上一修订版快照</div>
+                <pre className="code-block" style={{ maxHeight: 220 }}>
+                  {activeDraft.previous_body_md || '当前为首个版本（修改后点击“存为新修订版”即可对比历史版本）。'}
                 </pre>
               </div>
               <div className="alert">
-                <div className="muted" style={{ marginBottom: 6 }}>当前编辑版本 (v{activeDraft.revision})</div>
-                <pre className="code-block" style={{ maxHeight: 200 }}>
-                  {currentBody}
-                </pre>
+                <div className="muted" style={{ marginBottom: 6 }}>当前编辑正文 (v{activeDraft.current_revision})</div>
+                <pre className="code-block" style={{ maxHeight: 220 }}>{editorBody}</pre>
               </div>
             </div>
           )}
 
           <div className="field">
-            <label>
-              正文内容（试填“永久有效”“术前术后对比”或手机号，右侧立刻红线拦截并锁死签发）
-            </label>
+            <label>正文内容（前后端双重医美红线扫描，试填“永久有效”或手机号会立即锁定签发按钮）</label>
             <textarea
-              rows={18}
-              value={currentBody}
-              onChange={(e) => updateDraftBody(project, activeDraft.id, activeChannel, e.target.value)}
+              rows={20}
+              value={editorBody}
+              onChange={(e) => setEditorBody(e.target.value)}
               style={{ lineHeight: 1.65, fontFamily: 'inherit' }}
             />
           </div>
         </section>
 
-        {/* Right pane: Compliance Guardrail + Frozen Fact Snapshots + Publication URLs */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <section className="card">
             <div className="section-head" style={{ marginBottom: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                {guardrail.passed ? (
+                {liveGuardrail.passed ? (
                   <ShieldCheck size={18} color="var(--good)" />
                 ) : (
                   <ShieldAlert size={18} color="var(--danger)" />
                 )}
                 <h3>ComplianceAgent · 医美红线扫描</h3>
               </div>
-              <span className={`badge ${guardrail.passed ? 'good' : 'danger'}`}>
-                {guardrail.passed ? '0 拦截 · 可签发' : `${guardrail.findings.length} 项硬拦截`}
+              <span className={`badge ${liveGuardrail.passed ? 'good' : 'danger'}`}>
+                {liveGuardrail.passed ? '0 拦截 · 可签发' : `${liveGuardrail.findings.length} 项硬拦截`}
               </span>
             </div>
 
-            {guardrail.passed ? (
+            {liveGuardrail.passed ? (
               <div className="alert" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <CheckCircle2 size={15} color="var(--good)" />
-                <span className="muted">
-                  未命中广告法极限词、疗效承诺、术前术后对比及隐私号码；仍须人工复核事实准确性。
-                </span>
+                <span className="muted">未命中广告法红线禁用词与个人隐私号码；签发时后端还会二次强制复核。</span>
               </div>
             ) : (
               <div className="alert error" role="alert">
-                {guardrail.findings.map((f, idx) => (
+                {liveGuardrail.findings.map((f, idx) => (
                   <div key={idx} style={{ marginBottom: 6 }}>
                     <strong>[{f.rule}] 命中「{f.matched}」</strong>
                     <div>{f.message}</div>
@@ -282,12 +341,9 @@ export default function ContentPage({ project }: { project: GeoProject }) {
               {activeDraft.source_snapshots.map((snap, idx) => (
                 <div key={idx} className="alert">
                   <div>
-                    <strong>[{idx + 1}] {snap.title}</strong>{' '}
-                    <span className="badge">v{snap.version}</span>
+                    <strong>[{idx + 1}] {snap.title}</strong> <span className="badge">v{snap.version}</span>
                   </div>
-                  <p className="muted" style={{ margin: '6px 0 0', lineHeight: 1.5 }}>
-                    {snap.excerpt}
-                  </p>
+                  <p className="muted" style={{ margin: '6px 0 0', lineHeight: 1.5 }}>{snap.excerpt}</p>
                 </div>
               ))}
             </div>
@@ -304,16 +360,16 @@ export default function ContentPage({ project }: { project: GeoProject }) {
               {activeDraft.publications.map((pub) => (
                 <div key={pub.id} className="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <div style={{ minWidth: 0 }}>
-                    <span className="badge">{CHANNEL_LABELS[pub.channel]}</span>
+                    <span className="badge">{CHANNEL_LABELS[pub.channel as ChannelType] || pub.channel}</span>
                     <div className="muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 4 }}>
-                      {pub.url}
+                      {pub.published_url}
                     </div>
                   </div>
                   <ExternalLink size={14} color="var(--text-muted)" />
                 </div>
               ))}
               {activeDraft.publications.length === 0 && (
-                <div className="muted">尚无外部发布记录，审核签发并发布后请在此登记链接。</div>
+                <div className="muted">签发通过后即可在此登记官网/公众号/知乎等发布链接。</div>
               )}
             </div>
 
@@ -334,29 +390,26 @@ export default function ContentPage({ project }: { project: GeoProject }) {
                   value={newPubUrl}
                   onChange={(e) => setNewPubUrl(e.target.value)}
                   placeholder="https://www.zhihu.com/question/..."
-                  style={{
-                    flex: 1,
-                    padding: '8px 10px',
-                    borderRadius: 8,
-                    border: '1px solid var(--border)',
-                    background: 'var(--bg)',
-                  }}
+                  style={{ flex: 1, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg)' }}
                 />
-                <button type="submit" className="btn">登记</button>
+                <button
+                  type="submit"
+                  className="btn"
+                  disabled={busy || (activeDraft.status !== 'approved' && activeDraft.status !== 'published')}
+                >
+                  登记
+                </button>
               </div>
             </form>
           </section>
 
-          <section className="card">
-            <h3 style={{ marginTop: 0, marginBottom: 8 }}>合规审校留痕</h3>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }} className="muted">
-              {activeDraft.audit_trail.map((item, idx) => (
-                <div key={idx}>
-                  • <strong>{item.actor}</strong>：{item.action}（{item.time}）
-                </div>
-              ))}
-            </div>
-          </section>
+          {activeDraft.approved_by_name && (
+            <section className="card">
+              <div className="muted">
+                合规签发人：<strong>{activeDraft.approved_by_name}</strong>（{activeDraft.approved_at?.slice(0, 16).replace('T', ' ')}）
+              </div>
+            </section>
+          )}
         </div>
       </div>
     </>

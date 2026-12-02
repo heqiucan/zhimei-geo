@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode } from 'react';
 import { CheckCircle2, FlaskConical, X } from 'lucide-react';
-import type { PreviewObservation } from './geoPreviewData';
+import type { PlatformMetric } from '../api/types';
 
 export function FloatingToast({
   message,
@@ -174,11 +174,10 @@ export function HighlightedText({
 }
 
 export function PlatformVisibilityCard({
-  observations,
+  metrics,
 }: {
-  observations: PreviewObservation[];
+  metrics: PlatformMetric[];
 }) {
-  const platforms = ['豆包', 'DeepSeek', 'Kimi'] as const;
   return (
     <section className="card">
       <div className="section-head" style={{ marginBottom: 14 }}>
@@ -189,39 +188,38 @@ export function PlatformVisibilityCard({
         </div>
       </div>
 
-      <div className="bar-list">
-        {platforms.map((platform, idx) => {
-          const valid = observations.filter(
-            (row) => row.platform === platform && row.status === 'ok'
-          );
-          const mentions = valid.filter((row) => row.mentioned).length;
-          const citations = valid.filter((row) => row.cited).length;
-          const mentionPct = valid.length ? Math.round((mentions / valid.length) * 100) : null;
-          const citePct = valid.length ? Math.round((citations / valid.length) * 100) : null;
-
-          return (
-            <div className="bar-row" key={platform}>
-              <div className={`bar-avatar p-${idx}`}>{platform.slice(0, 1)}</div>
+      {metrics.length === 0 ? (
+        <div className="muted" style={{ padding: '18px 0' }}>
+          尚无有效监测样本。请前往「问题监测」发起在线探测或导入 C 端真实回答。
+        </div>
+      ) : (
+        <div className="bar-list">
+          {metrics.map((row, idx) => (
+            <div className="bar-row" key={row.platform}>
+              <div className={`bar-avatar p-${idx % 3}`}>{row.platform.slice(0, 1)}</div>
               <div className="bar-tracks">
                 <div className="bar-title">
-                  <strong>{platform}</strong>
-                  <span className="muted">{valid.length} 个有效样本</span>
+                  <strong>{row.platform}</strong>
+                  <span className="muted">
+                    {row.valid_count} 个有效样本
+                    {row.failed_count > 0 ? `（${row.failed_count} 条失败已剔除）` : ''}
+                  </span>
                 </div>
                 <div className="bar-track">
-                  <span className="bar-fill" style={{ width: `${mentionPct ?? 0}%` }} />
+                  <span className="bar-fill" style={{ width: `${row.mention_rate ?? 0}%` }} />
                 </div>
                 <div className="bar-track">
-                  <span className="bar-fill citation" style={{ width: `${citePct ?? 0}%` }} />
+                  <span className="bar-fill citation" style={{ width: `${row.citation_rate ?? 0}%` }} />
                 </div>
               </div>
               <div className="bar-values">
-                <b>{mentionPct === null ? '—' : `${mentionPct}%`}</b>
-                <span className="muted">{citePct === null ? '—' : `${citePct}%`}</span>
+                <b>{row.mention_rate === null ? '—' : `${row.mention_rate}%`}</b>
+                <span className="muted">{row.citation_rate === null ? '—' : `${row.citation_rate}%`}</span>
               </div>
             </div>
-          );
-        })}
-      </div>
+          ))}
+        </div>
+      )}
       <p className="muted" style={{ marginBottom: 0, marginTop: 14 }}>
         统计口径：采样失败样本严格剔除分母，缺失值显示“—”。
       </p>

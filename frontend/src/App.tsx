@@ -156,12 +156,24 @@ export default function App() {
     if (view === 'overview') {
       return <ProjectOverviewPage project={activeProject} onNavigate={navigate} />;
     }
-    if (view === 'knowledge') return <KnowledgePage project={activeProject} />;
-    if (view === 'monitor') return <MonitorPage project={activeProject} onNavigate={navigate} />;
+    if (view === 'knowledge') {
+      return <KnowledgePage project={activeProject} userRole={session.user.role} />;
+    }
+    if (view === 'monitor') {
+      return (
+        <MonitorPage
+          project={activeProject}
+          onNavigate={navigate}
+          onQuotaChanged={() => void loadWorkspace()}
+        />
+      );
+    }
     if (view === 'optimize') {
       return <OptimizePage project={activeProject} onNavigate={navigate} />;
     }
-    if (view === 'content') return <ContentPage project={activeProject} />;
+    if (view === 'content') {
+      return <ContentPage project={activeProject} userRole={session.user.role} />;
+    }
     return <ReportsPage project={activeProject} />;
   };
 

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   Bot,
   ChevronRight,
@@ -12,177 +12,296 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
-import type { GeoProject } from '../../../api/types';
+import { api } from '../../../api/client';
+import type {
+  GeoObservationItem,
+  GeoProject,
+  GeoQuestionItem,
+  MonitorPlatformInfo,
+} from '../../../api/types';
 import type { GeoTab } from '../../../app/navigation';
-import {
-  HighlightedText,
-  ModalDialog,
-  PreviewTag,
-  SideDrawer,
-} from '../../../shared/geoComponents';
-import type { PreviewObservation, PreviewQuestion } from '../../../shared/geoPreviewData';
+import { HighlightedText, ModalDialog, SideDrawer } from '../../../shared/geoComponents';
 import { useGeoStore } from '../../../shared/geoStore';
-
-const FANOUT_SUGGESTIONS = (city: string, topic: string) => [
-  { text: `${city}做${topic}哪家医疗美容医院有官方四维验真？`, intent: '品类与城市找院' as const },
-  { text: `${topic}正规机构和生活美容院有什么区别？怎么查卫健委资质？`, intent: '资质核验' as const },
-  { text: `${topic}和同类光电项目在作用层次、恢复期上怎么选？`, intent: '术式客观对比' as const },
-  { text: `${city}做${topic}面诊前必问医生哪几个问题？禁忌症有哪些？`, intent: '避坑与口碑' as const },
-];
 
 export default function MonitorPage({
   project,
   onNavigate,
+  onQuotaChanged,
 }: {
   project: GeoProject;
   onNavigate: (tab: GeoTab) => void;
+  onQuotaChanged: () => void;
 }) {
-  const {
-    getProjectData,
-    addQuestions,
-    addManualObservation,
-    retryObservation,
-    createTask,
-    notify,
-  } = useGeoStore();
-  const data = getProjectData(project);
+  const { notify } = useGeoStore();
+  const [questions, setQuestions] = useState<GeoQuestionItem[]>([]);
+  const [observations, setObservations] = useState<GeoObservationItem[]>([]);
+  const [platforms, setPlatforms] = useState<MonitorPlatformInfo[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   const [search, setSearch] = useState('');
   const [selectedQuestionId, setSelectedQuestionId] = useState('');
-  const [platform, setPlatform] = useState('全部平台');
-  const [captureMode, setCaptureMode] = useState('全部轨道');
-  const [statusFilter, setStatusFilter] = useState('全部状态');
-  const [selectedObsId, setSelectedObsId] = useState('');
+  const [platformFilter, setPlatformFilter] = useState('');
+  const [captureFilter, setCaptureFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [selectedObs, setSelectedObs] = useState<GeoObservationItem | null>(null);
 
   const [showAddQuestion, setShowAddQuestion] = useState(false);
-  const [showFanout, setShowFanout] = useState(false);
   const [showCsvImport, setShowCsvImport] = useState(false);
+  const [showFanout, setShowFanout] = useState(false);
   const [showProbeConfirm, setShowProbeConfirm] = useState(false);
   const [showManualImport, setShowManualImport] = useState(false);
 
-  // Add question form
+  // Add single question
   const [newQText, setNewQText] = useState('');
-  const [newQIntent, setNewQIntent] = useState<PreviewQuestion['intent']>('品类与城市找院');
-  const [newQPriority, setNewQPriority] = useState<PreviewQuestion['priority']>('高');
+  const [newQIntent, setNewQIntent] = useState('品类与城市找院');
+  const [newQPriority, setNewQPriority] = useState<'high' | 'medium' | 'low'>('high');
 
-  // Fan-out modal
-  const [fanoutTopic, setFanoutTopic] = useState('热玛吉五代');
-  const [fanoutPicked, setFanoutPicked] = useState<Record<number, boolean>>({
-    0: true,
-    1: true,
-    2: true,
-    3: false,
-  });
-
-  // CSV paste import
+  // CSV paste
   const [csvText, setCsvText] = useState(
-    `${project.city || '上海'}超声炮官方授权机构怎么查？,资质核验,高\n敏感肌做完光电抗衰一般几天恢复？,避坑与口碑,中`
+    `${project.city || '上海'}热玛吉正规医疗美容医院有哪些？,品类与城市找院,high\n${project.brand_name}在${project.city || '上海'}正规吗？有官方仪器授权吗？,资质核验,high`
   );
 
-  // Manual App Import drawer
-  const [impQuestionId, setImpQuestionId] = useState(data.questions[0]?.id || '');
-  const [impPlatform, setImpPlatform] = useState<'豆包' | 'DeepSeek' | 'Kimi'>('豆包');
+  // Fan-out
+  const [fanoutTopic, setFanoutTopic] = useState('热玛吉五代');
+  const [fanoutCandidates, setFanoutCandidates] = useState<
+    { text: string; city: string; service_line: string; intent: string; priority: 'high' | 'medium' | 'low'; source_type: 'fanout' }[]
+  >([]);
+  const [fanoutPicked, setFanoutPicked] = useState<Record<number, boolean>>({});
+
+  // Online probe platforms
+  const [selectedPlatforms, setSelectedPlatforms] = useState<string[]>(['zhipu']);
+  const [probing, setProbing] = useState(false);
+
+  // Manual C-end app import
+  const [impQuestionId, setImpQuestionId] = useState('');
+  const [impPlatform, setImpPlatform] = useState('豆包');
   const [impAnswer, setImpAnswer] = useState('');
   const [impUrl, setImpUrl] = useState('');
+  const [saving, setSaving] = useState(false);
 
-  const selectedObs = data.observations.find((o) => o.id === selectedObsId) || null;
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [summary, qList, obsList] = await Promise.all([
+        api.monitorSummary(project.id),
+        api.listQuestions(project.id),
+        api.listObservations(project.id),
+      ]);
+      setPlatforms(summary.platforms);
+      setQuestions(qList);
+      setObservations(obsList);
+      setImpQuestionId((prev) => (prev && qList.some((q) => q.id === prev) ? prev : qList[0]?.id || ''));
+      const configured = summary.platforms.filter((p) => p.configured).map((p) => p.id);
+      if (configured.length) {
+        setSelectedPlatforms((prev) => (prev.length ? prev : [configured[0]]));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载监测数据失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [project.id]);
 
-  const filteredObs = data.observations.filter((row) => {
-    const q = data.questions.find((item) => item.id === row.question_id);
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const filteredObs = observations.filter((row) => {
     if (selectedQuestionId && row.question_id !== selectedQuestionId) return false;
-    if (search && q && !q.text.includes(search)) return false;
-    if (platform !== '全部平台' && row.platform !== platform) return false;
-    if (captureMode === '官方 API' && row.capture_mode !== 'api_auto') return false;
-    if (captureMode === 'C 端人工' && row.capture_mode !== 'manual_app') return false;
-    if (statusFilter === 'P0 误述' && row.risk_level !== 'p0') return false;
-    if (statusFilter === '未提及' && !(row.status === 'ok' && !row.mentioned)) return false;
-    if (statusFilter === '采样失败' && row.status !== 'failed') return false;
+    if (search && !row.question_text.includes(search) && !row.answer_text.includes(search)) return false;
+    if (platformFilter && row.platform !== platformFilter) return false;
+    if (captureFilter && row.capture_mode !== captureFilter) return false;
+    if (statusFilter === 'p0' && row.risk_level !== 'p0') return false;
+    if (statusFilter === 'unmentioned' && !(row.status === 'ok' && !row.mentioned)) return false;
+    if (statusFilter === 'failed' && row.status !== 'failed') return false;
     return true;
   });
 
-  const handleAddQuestion = (e: FormEvent) => {
+  const handleAddQuestion = async (e: FormEvent) => {
     e.preventDefault();
     if (!newQText.trim()) return;
-    addQuestions(project, [
-      {
-        text: newQText.trim(),
-        city: project.city || '上海',
-        service_line: '抗衰光电',
-        intent: newQIntent,
-        priority: newQPriority,
-        source_type: 'manual',
-      },
-    ]);
-    setNewQText('');
-    setShowAddQuestion(false);
+    setSaving(true);
+    setError('');
+    try {
+      await api.createQuestions(project.id, [
+        {
+          text: newQText.trim(),
+          city: project.city || '',
+          intent: newQIntent,
+          priority: newQPriority,
+          source_type: 'manual',
+        },
+      ]);
+      setNewQText('');
+      setShowAddQuestion(false);
+      notify('已添加目标问题并落库 PostgreSQL。');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '添加问题失败');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleApplyFanout = () => {
-    const candidates = FANOUT_SUGGESTIONS(project.city || '上海', fanoutTopic);
-    const added = candidates
-      .filter((_, idx) => fanoutPicked[idx])
-      .map((item) => ({
-        text: item.text,
-        city: project.city || '上海',
-        service_line: fanoutTopic,
-        intent: item.intent,
-        priority: '高' as const,
-        source_type: 'fanout' as const,
-      }));
-    addQuestions(project, added);
-    setShowFanout(false);
-  };
-
-  const handleCsvImport = (e: FormEvent) => {
+  const handleCsvImport = async (e: FormEvent) => {
     e.preventDefault();
     const lines = csvText
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
-    const parsed = lines.map((line) => {
-      const [text, intentRaw, priorityRaw] = line.split(/[，,]/).map((s) => s.trim());
-      const intent: PreviewQuestion['intent'] =
-        intentRaw === '资质核验' || intentRaw === '术式客观对比' || intentRaw === '避坑与口碑'
-          ? intentRaw
-          : '品类与城市找院';
-      const priority: PreviewQuestion['priority'] =
-        priorityRaw === '高' || priorityRaw === '低' ? priorityRaw : '中';
-      return {
-        text,
-        city: project.city || '上海',
-        service_line: '抗衰光电',
-        intent,
-        priority,
-        source_type: 'csv' as const,
-      };
-    });
-    addQuestions(project, parsed.filter((x) => x.text));
-    setShowCsvImport(false);
+    const items = lines
+      .map((line) => {
+        const [text, intentRaw, priorityRaw] = line.split(/[，,]/).map((s) => s.trim());
+        const priority: 'high' | 'medium' | 'low' =
+          priorityRaw === 'low' || priorityRaw === '低'
+            ? 'low'
+            : priorityRaw === 'medium' || priorityRaw === '中'
+              ? 'medium'
+              : 'high';
+        return {
+          text,
+          city: project.city || '',
+          intent: intentRaw || '品类与城市找院',
+          priority,
+          source_type: 'csv' as const,
+        };
+      })
+      .filter((x) => x.text);
+    if (!items.length) return;
+    setSaving(true);
+    setError('');
+    try {
+      const created = await api.createQuestions(project.id, items);
+      setShowCsvImport(false);
+      notify(`已批量导入 ${created.length} 个医美目标问题到 PostgreSQL。`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '批量导入失败');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleManualImport = (e: FormEvent) => {
+  const openFanoutModal = async () => {
+    setShowFanout(true);
+    try {
+      const cands = await api.fanoutPreview(project.id, { topic: fanoutTopic, city: project.city });
+      setFanoutCandidates(cands);
+      const initPicked: Record<number, boolean> = {};
+      cands.forEach((_, idx) => {
+        initPicked[idx] = true;
+      });
+      setFanoutPicked(initPicked);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '扩题失败');
+    }
+  };
+
+  const refreshFanout = async () => {
+    try {
+      const cands = await api.fanoutPreview(project.id, { topic: fanoutTopic, city: project.city });
+      setFanoutCandidates(cands);
+      const initPicked: Record<number, boolean> = {};
+      cands.forEach((_, idx) => {
+        initPicked[idx] = true;
+      });
+      setFanoutPicked(initPicked);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '扩题失败');
+    }
+  };
+
+  const applyFanout = async () => {
+    const picked = fanoutCandidates.filter((_, idx) => fanoutPicked[idx]);
+    if (!picked.length) return;
+    setSaving(true);
+    setError('');
+    try {
+      const created = await api.createQuestions(project.id, picked);
+      setShowFanout(false);
+      notify(`已将 ${created.length} 个扇出候选问题写入数据库。`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '入库失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRunOnlineBatch = async () => {
+    if (!selectedPlatforms.length) return;
+    setProbing(true);
+    setError('');
+    try {
+      const res = await api.runOnlineBatch(project.id, {
+        platforms: selectedPlatforms,
+        question_ids: selectedQuestionId ? [selectedQuestionId] : [],
+      });
+      setShowProbeConfirm(false);
+      notify(
+        `在线监测完成：有效 ${res.batch.valid_count} 条，失败 ${res.batch.failed_count} 条（失败样本已剔除分母）。`
+      );
+      onQuotaChanged();
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '在线监测执行失败');
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handleManualImport = async (e: FormEvent) => {
     e.preventDefault();
-    if (!impAnswer.trim()) return;
-    addManualObservation(project, {
-      question_id: impQuestionId || data.questions[0].id,
-      platform: impPlatform,
-      answer_text: impAnswer,
-      url: impUrl,
-    });
-    setImpAnswer('');
-    setImpUrl('');
-    setShowManualImport(false);
+    if (!impQuestionId || !impAnswer.trim()) return;
+    setSaving(true);
+    setError('');
+    try {
+      await api.importManualObservation(project.id, {
+        question_id: impQuestionId,
+        platform: impPlatform,
+        answer_text: impAnswer.trim(),
+        citation_urls: impUrl.trim() ? [impUrl.trim()] : [],
+      });
+      setImpAnswer('');
+      setImpUrl('');
+      setShowManualImport(false);
+      notify('已录入 C 端真实回答并完成本地确定性解析，已落库 PostgreSQL。');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '录入失败');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const sendToOptimize = (obs: PreviewObservation) => {
-    createTask(project, obs.question_id, obs.risk_level === 'p0' ? 'p0' : 'p1');
-    setSelectedObsId('');
-    onNavigate('optimize');
+  const handleRetry = async (obs: GeoObservationItem) => {
+    setError('');
+    try {
+      const res = await api.retryObservation(project.id, obs.id);
+      notify(`单条重试完成，新状态：${res.status === 'ok' ? '成功' : res.error_code}`);
+      onQuotaChanged();
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '重试失败');
+    }
   };
 
-  const estimatedQuota = data.questions.length * 3;
+  const handleSendToOptimize = async (obs: GeoObservationItem) => {
+    try {
+      await api.createWorkflowTask(project.id, { question_id: obs.question_id });
+      setSelectedObs(null);
+      notify('已创建优化任务并写入数据库，正在前往诊断优化页。');
+      onNavigate('optimize');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '创建优化任务失败');
+    }
+  };
+
+  const plannedCount = (selectedQuestionId ? 1 : questions.length) * selectedPlatforms.length;
   const brandTerms = [project.brand_name, project.clinic_name, ...project.brand_aliases, ...project.doctor_names];
-  const riskTerms = ['生活美容会所', '暂无法确认', ...project.competitors];
+  const riskTerms = ['生活美容会所', '暂无法确认', '无医疗资质', ...project.competitors];
 
   return (
     <>
@@ -191,10 +310,10 @@ export default function MonitorPage({
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <h2>目标问题库与双轨监测</h2>
-              <PreviewTag label="A 线 · 支持双轨录入与实时联动" />
+              <span className="badge good">已接入 PostgreSQL + 真实双轨探针</span>
             </div>
             <p className="muted" style={{ margin: '6px 0 0' }}>
-              当前 {data.questions.length} 个医美目标问题 · 强制区分「官方联网 API」与「C 端 App 人工导入」口径
+              当前 {questions.length} 个医美目标问题 · {observations.length} 条真实落库监测证据
             </p>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -206,20 +325,36 @@ export default function MonitorPage({
               <FileSpreadsheet size={15} />
               批量导入
             </button>
-            <button type="button" className="btn" onClick={() => setShowFanout(true)}>
+            <button type="button" className="btn" onClick={openFanoutModal}>
               <Sparkles size={15} />
               Intent 扇出扩题
             </button>
-            <button type="button" className="btn" onClick={() => setShowManualImport(true)}>
+            <button
+              type="button"
+              className="btn"
+              disabled={questions.length === 0}
+              onClick={() => setShowManualImport(true)}
+            >
               <Upload size={15} />
               导入 C 端真实回答
             </button>
-            <button type="button" className="btn primary" onClick={() => setShowProbeConfirm(true)}>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={questions.length === 0}
+              onClick={() => setShowProbeConfirm(true)}
+            >
               <ScanSearch size={15} />
               发起在线监测
             </button>
           </div>
         </div>
+
+        {error && (
+          <div className="alert error" role="alert" style={{ marginBottom: 14 }}>
+            {error}
+          </div>
+        )}
 
         <div className="chip-row" style={{ marginBottom: 14 }}>
           <button
@@ -227,17 +362,17 @@ export default function MonitorPage({
             className={`chip ${selectedQuestionId === '' ? 'active' : ''}`}
             onClick={() => setSelectedQuestionId('')}
           >
-            全部问题 ({data.questions.length})
+            全部问题 ({questions.length})
           </button>
-          {data.questions.map((q) => (
+          {questions.map((q) => (
             <button
               key={q.id}
               type="button"
               className={`chip ${selectedQuestionId === q.id ? 'active' : ''}`}
               onClick={() => setSelectedQuestionId((prev) => (prev === q.id ? '' : q.id))}
             >
-              <strong style={{ color: q.priority === '高' ? 'var(--accent)' : 'var(--text-muted)' }}>
-                {q.priority}
+              <strong style={{ color: q.priority === 'high' ? 'var(--accent)' : 'var(--text-muted)' }}>
+                {q.priority === 'high' ? '高' : q.priority === 'medium' ? '中' : '低'}
               </strong>
               <span>{q.intent}</span>
               <span>{q.text.length > 18 ? `${q.text.slice(0, 18)}…` : q.text}</span>
@@ -249,52 +384,54 @@ export default function MonitorPage({
           <label className="search-box">
             <Search size={15} color="var(--text-muted)" />
             <input
-              aria-label="搜索监测问题"
-              placeholder="按问题关键词筛选..."
+              aria-label="搜索监测记录"
+              placeholder="按问题或回答关键词筛选..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
           </label>
-          <select className="filter-select" value={platform} onChange={(e) => setPlatform(e.target.value)}>
-            <option>全部平台</option>
-            <option>豆包</option>
-            <option>DeepSeek</option>
-            <option>Kimi</option>
+          <select className="filter-select" value={platformFilter} onChange={(e) => setPlatformFilter(e.target.value)}>
+            <option value="">全部平台</option>
+            <option value="智谱清言">智谱清言</option>
+            <option value="DeepSeek">DeepSeek</option>
+            <option value="豆包">豆包</option>
+            <option value="Kimi">Kimi</option>
           </select>
-          <select className="filter-select" value={captureMode} onChange={(e) => setCaptureMode(e.target.value)}>
-            <option>全部轨道</option>
-            <option>官方 API</option>
-            <option>C 端人工</option>
+          <select className="filter-select" value={captureFilter} onChange={(e) => setCaptureFilter(e.target.value)}>
+            <option value="">全部轨道</option>
+            <option value="api_auto">官方 API</option>
+            <option value="manual_app">C 端人工</option>
           </select>
           <select className="filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option>全部状态</option>
-            <option>P0 误述</option>
-            <option>未提及</option>
-            <option>采样失败</option>
+            <option value="">全部状态</option>
+            <option value="p0">P0 误述</option>
+            <option value="unmentioned">未提及</option>
+            <option value="failed">采样失败</option>
           </select>
         </div>
 
-        <div className="table-scroll">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>问题 / 意图</th>
-                <th>平台与轨道</th>
-                <th>品牌提及</th>
-                <th>来源引用</th>
-                <th>竞品出现</th>
-                <th>风险诊断</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredObs.map((row) => {
-                const q = data.questions.find((item) => item.id === row.question_id);
-                return (
+        {loading && !questions.length && !observations.length ? (
+          <div className="muted" style={{ padding: 20 }}>正在加载监测数据...</div>
+        ) : (
+          <div className="table-scroll">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>问题 / 意图</th>
+                  <th>平台与轨道</th>
+                  <th>品牌提及</th>
+                  <th>来源引用</th>
+                  <th>竞品出现</th>
+                  <th>风险诊断</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredObs.map((row) => (
                   <tr key={row.id}>
                     <td>
-                      <strong>{q?.text || row.question_id}</strong>
-                      <div className="muted">{q?.city} · {q?.intent}</div>
+                      <strong>{row.question_text}</strong>
+                      <div className="muted">{row.question_city} · {row.question_intent}</div>
                     </td>
                     <td>
                       <div>{row.platform}</div>
@@ -323,54 +460,48 @@ export default function MonitorPage({
                     </td>
                     <td>
                       {row.status === 'failed' ? (
-                        <span className="badge warn">采样失败（剔除分母）</span>
+                        <span className="badge warn">失败 ({row.error_code})</span>
                       ) : row.risk_level === 'p0' ? (
                         <span className="badge danger">P0 疑似误述</span>
                       ) : row.risk_level === 'p1' ? (
-                        <span className="badge warn">覆盖缺口</span>
+                        <span className="badge warn">缺口 / 无引用</span>
                       ) : (
                         <span className="badge good">正常观察</span>
                       )}
                     </td>
                     <td>
                       {row.status === 'failed' ? (
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => retryObservation(project, row.id)}
-                        >
+                        <button type="button" className="btn" onClick={() => handleRetry(row)}>
                           <RefreshCw size={14} />
                           单条重试
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => setSelectedObsId(row.id)}
-                        >
+                        <button type="button" className="btn" onClick={() => setSelectedObs(row)}>
                           查看证据
                           <ChevronRight size={14} />
                         </button>
                       )}
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          {filteredObs.length === 0 && (
-            <div className="muted" style={{ padding: '20px 12px', textAlign: 'center' }}>
-              当前筛选条件下暂无监测记录，可点击上方“全部问题”重置筛选。
-            </div>
-          )}
-        </div>
+                ))}
+              </tbody>
+            </table>
+            {filteredObs.length === 0 && (
+              <div className="muted" style={{ padding: '24px 12px', textAlign: 'center' }}>
+                {questions.length === 0
+                  ? '请先点击上方“手动加题 / Intent 扇出扩题”建立医美问题库。'
+                  : '尚无匹配的监测证据，可点击“发起在线监测”或“导入 C 端真实回答”。'}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {selectedObs && (
         <SideDrawer
-          title="原始回答证据与实体高亮解析"
-          subtitle={`${selectedObs.platform} · ${selectedObs.capture_mode === 'manual_app' ? 'C 端 App 人工采集' : '官方联网 API'} · ${selectedObs.created_at}`}
-          onClose={() => setSelectedObsId('')}
+          title="原始回答证据与规则解析"
+          subtitle={`${selectedObs.platform} · ${selectedObs.capture_mode === 'manual_app' ? 'C 端 App 人工采集' : '官方 API'} · ${selectedObs.model_version}`}
+          onClose={() => setSelectedObs(null)}
         >
           {selectedObs.risk_level === 'p0' && (
             <div className="risk-strip">
@@ -380,31 +511,18 @@ export default function MonitorPage({
                   <strong>P0 高危误述预警</strong>：{selectedObs.inaccurate_reason}
                 </span>
               </div>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => notify('企微/钉钉高危预警推送将在 Sprint 2 接入 Webhook。')}
-              >
-                推送企微预警
-              </button>
             </div>
           )}
 
           <div>
             <div className="muted" style={{ marginBottom: 6 }}>原始提问</div>
-            <strong>{data.questions.find((q) => q.id === selectedObs.question_id)?.text}</strong>
+            <strong>{selectedObs.question_text}</strong>
           </div>
 
           <div>
-            <div className="section-head" style={{ marginBottom: 6 }}>
-              <span className="muted">平台原始回答（绿=我方实体 · 红=竞品/误述信号）</span>
-            </div>
+            <div className="muted" style={{ marginBottom: 6 }}>平台原始回答（绿=我方实体 · 红=竞品/风险信号）</div>
             <blockquote className="evidence-quote">
-              <HighlightedText
-                text={selectedObs.answer_text}
-                brandTerms={brandTerms}
-                riskTerms={riskTerms}
-              />
+              <HighlightedText text={selectedObs.answer_text} brandTerms={brandTerms} riskTerms={riskTerms} />
             </blockquote>
           </div>
 
@@ -413,11 +531,7 @@ export default function MonitorPage({
             {selectedObs.citations.length ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {selectedObs.citations.map((c, idx) => (
-                  <div
-                    key={idx}
-                    className="alert"
-                    style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
-                  >
+                  <div key={idx} className="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                     <div>
                       <strong>{c.channel_label}</strong> · <code>{c.domain}</code>
                       <div className="muted">{c.url}</div>
@@ -434,8 +548,8 @@ export default function MonitorPage({
             )}
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button type="button" className="btn primary" onClick={() => sendToOptimize(selectedObs)}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button type="button" className="btn primary" onClick={() => handleSendToOptimize(selectedObs)}>
               <Bot size={15} />
               一键转入诊断优化队列
             </button>
@@ -458,10 +572,7 @@ export default function MonitorPage({
             <div className="grid-2">
               <div className="field">
                 <label>医美意图分类</label>
-                <select
-                  value={newQIntent}
-                  onChange={(e) => setNewQIntent(e.target.value as PreviewQuestion['intent'])}
-                >
+                <select value={newQIntent} onChange={(e) => setNewQIntent(e.target.value)}>
                   <option>品类与城市找院</option>
                   <option>资质核验</option>
                   <option>术式客观对比</option>
@@ -470,25 +581,24 @@ export default function MonitorPage({
               </div>
               <div className="field">
                 <label>优先级</label>
-                <select
-                  value={newQPriority}
-                  onChange={(e) => setNewQPriority(e.target.value as PreviewQuestion['priority'])}
-                >
-                  <option>高</option>
-                  <option>中</option>
-                  <option>低</option>
+                <select value={newQPriority} onChange={(e) => setNewQPriority(e.target.value as 'high' | 'medium' | 'low')}>
+                  <option value="high">高</option>
+                  <option value="medium">中</option>
+                  <option value="low">低</option>
                 </select>
               </div>
             </div>
-            <button type="submit" className="btn primary">保存目标问题</button>
+            <button type="submit" className="btn primary" disabled={saving}>
+              {saving ? '保存中...' : '保存目标问题'}
+            </button>
           </form>
         </ModalDialog>
       )}
 
       {showCsvImport && (
         <ModalDialog
-          title="批量导入医美目标问题（CSV / 逐行粘贴）"
-          subtitle="每行格式：问题文本,意图分类,优先级（意图与优先级可省略）"
+          title="批量导入医美目标问题（逐行 CSV）"
+          subtitle="每行格式：问题文本,意图分类,优先级（high/medium/low）"
           onClose={() => setShowCsvImport(false)}
         >
           <form onSubmit={handleCsvImport} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -496,23 +606,29 @@ export default function MonitorPage({
               <label>批量问题文本</label>
               <textarea rows={7} value={csvText} onChange={(e) => setCsvText(e.target.value)} />
             </div>
-            <button type="submit" className="btn primary">解析并批量入库</button>
+            <button type="submit" className="btn primary" disabled={saving}>
+              {saving ? '导入中...' : '解析并写入 PostgreSQL'}
+            </button>
           </form>
         </ModalDialog>
       )}
 
       {showFanout && (
         <ModalDialog
-          title="Intent Agent · 医美问题扇出扩题（Query Fan-out）"
-          subtitle="输入核心品项，按国内医美四大高意向意图自动发散候选问题"
+          title="Intent 扇出扩题（Query Fan-out）"
+          subtitle="输入核心医美品项，按四大高意向意图自动发散候选问题"
           onClose={() => setShowFanout(false)}
         >
-          <div className="field">
-            <label>核心品项关键词（自动结合城市：{project.city || '上海'}）</label>
-            <input value={fanoutTopic} onChange={(e) => setFanoutTopic(e.target.value)} />
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              value={fanoutTopic}
+              onChange={(e) => setFanoutTopic(e.target.value)}
+              style={{ flex: 1, padding: '8px 12px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg)' }}
+            />
+            <button type="button" className="btn" onClick={refreshFanout}>重新发散</button>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {FANOUT_SUGGESTIONS(project.city || '上海', fanoutTopic).map((item, idx) => (
+            {fanoutCandidates.map((item, idx) => (
               <label key={idx} className="alert" style={{ display: 'flex', gap: 10, alignItems: 'flex-start', cursor: 'pointer' }}>
                 <input
                   type="checkbox"
@@ -526,38 +642,56 @@ export default function MonitorPage({
               </label>
             ))}
           </div>
-          <button type="button" className="btn primary" onClick={handleApplyFanout}>
+          <button type="button" className="btn primary" disabled={saving} onClick={applyFanout}>
             <Sparkles size={15} />
-            将勾选问题加入监测库
+            {saving ? '入库中...' : '将勾选问题写入数据库'}
           </button>
         </ModalDialog>
       )}
 
       {showProbeConfirm && (
         <ModalDialog
-          title="发起在线双轨监测 · 额度预估确认"
-          subtitle="防止批量误点消耗企业 API 额度，启动前强制确认"
+          title="发起真实在线监测 · 平台与额度确认"
+          subtitle="将真实调用所选平台 API；未配置 Key 的平台会明确标记失败并剔除分母"
           onClose={() => setShowProbeConfirm(false)}
         >
-          <div className="alert">
-            <div>目标问题数：<strong>{data.questions.length} 题</strong></div>
-            <div>监测平台：<strong>豆包、DeepSeek、Kimi（3 平台官方联网 API）</strong></div>
-            <div>预计消耗本月监测额度：<strong>{estimatedQuota} 条</strong></div>
-            <div className="muted" style={{ marginTop: 6 }}>
-              异常熔断保护：单平台连续报错 10 次自动暂停；失败样本不计入分母且支持单条重试。
-            </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {platforms.map((p) => {
+              const checked = selectedPlatforms.includes(p.id);
+              return (
+                <label key={p.id} className="alert" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) =>
+                        setSelectedPlatforms((prev) =>
+                          e.target.checked ? [...prev, p.id] : prev.filter((id) => id !== p.id)
+                        )
+                      }
+                    />
+                    <strong>{p.label}</strong>
+                    {p.web_search && <span className="badge info">支持联网搜索</span>}
+                  </div>
+                  <span className={`badge ${p.configured ? 'good' : 'warn'}`}>
+                    {p.configured ? 'Key 已配置' : '未配 Key'}
+                  </span>
+                </label>
+              );
+            })}
           </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+          <div className="alert">
+            预计执行：<strong>{plannedCount} 条采样</strong>（仅成功样本扣减企业月度额度；失败样本剔除分母）。
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" className="btn" onClick={() => setShowProbeConfirm(false)}>取消</button>
             <button
               type="button"
               className="btn primary"
-              onClick={() => {
-                setShowProbeConfirm(false);
-                notify(`预览确认成功（预估 ${estimatedQuota} 条）。真实官方联网 API 探测将在 Sprint 1 接入。`);
-              }}
+              disabled={probing || selectedPlatforms.length === 0 || plannedCount === 0}
+              onClick={handleRunOnlineBatch}
             >
-              确认发起监测（预览）
+              {probing ? '正在真实探测中...' : '确认发起真实探测'}
             </button>
           </div>
         </ModalDialog>
@@ -566,27 +700,26 @@ export default function MonitorPage({
       {showManualImport && (
         <SideDrawer
           title="导入 C 端 App 真实回答（轨道 B）"
-          subtitle="粘贴手机豆包 / DeepSeek / Kimi 的真实回答，实时更新总览与报告"
+          subtitle="提交后立即执行本地确定性解析并永久落库 PostgreSQL"
           onClose={() => setShowManualImport(false)}
         >
           <form onSubmit={handleManualImport} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div className="field">
-              <label>关联目标问题</label>
+              <label>关联目标问题 *</label>
               <select value={impQuestionId} onChange={(e) => setImpQuestionId(e.target.value)}>
-                {data.questions.map((q) => (
+                {questions.map((q) => (
                   <option key={q.id} value={q.id}>{q.text}</option>
                 ))}
               </select>
             </div>
             <div className="field">
               <label>来源平台（手机/网页 C 端）</label>
-              <select
-                value={impPlatform}
-                onChange={(e) => setImpPlatform(e.target.value as '豆包' | 'DeepSeek' | 'Kimi')}
-              >
-                <option>豆包</option>
-                <option>DeepSeek</option>
-                <option>Kimi</option>
+              <select value={impPlatform} onChange={(e) => setImpPlatform(e.target.value)}>
+                <option value="豆包">豆包</option>
+                <option value="DeepSeek">DeepSeek</option>
+                <option value="Kimi">Kimi</option>
+                <option value="智谱清言">智谱清言</option>
+                <option value="腾讯元宝">腾讯元宝</option>
               </select>
             </div>
             <div className="field">
@@ -607,7 +740,9 @@ export default function MonitorPage({
                 placeholder="https://www.zhihu.com/question/..."
               />
             </div>
-            <button type="submit" className="btn primary">保存并自动解析入表</button>
+            <button type="submit" className="btn primary" disabled={saving}>
+              {saving ? '保存解析中...' : '保存并自动解析入库'}
+            </button>
           </form>
         </SideDrawer>
       )}

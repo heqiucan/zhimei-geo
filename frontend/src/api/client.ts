@@ -1,4 +1,20 @@
-import type { AuthSession, GeoProject, MemberItem } from './types';
+import type {
+  AuthSession,
+  GeoBatchItem,
+  GeoObservationItem,
+  GeoProject,
+  GeoQuestionItem,
+  KnowledgeListResponse,
+  KnowledgeSourceItem,
+  KnowledgeVersionItem,
+  MachineReadableExportResponse,
+  MemberItem,
+  MonitorSummaryResponse,
+  ReportSummaryResponse,
+  WorkflowDraftItem,
+  WorkflowStatusResponse,
+  WorkflowTaskItem,
+} from './types';
 
 const TOKEN_KEY = 'zhimei_geo_access_token';
 
@@ -99,29 +115,207 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
-  kbSummary: (projectId: string) =>
-    request<{ implementation_status: string; items: unknown[] }>(
-      `/api/v1/kb/projects/${projectId}/sources`
+  listKnowledgeSources: (
+    projectId: string,
+    params?: { category?: string; status?: string; q?: string }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set('category', params.category);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.q) qs.set('q', params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<KnowledgeListResponse>(`/api/v1/kb/projects/${projectId}/sources${suffix}`);
+  },
+  createKnowledgeSource: (
+    projectId: string,
+    payload: {
+      title: string;
+      category: string;
+      content_text: string;
+      approval_number?: string;
+      expires_at?: string | null;
+    }
+  ) =>
+    request<KnowledgeSourceItem>(`/api/v1/kb/projects/${projectId}/sources`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  createKnowledgeVersion: (
+    projectId: string,
+    sourceId: string,
+    payload: {
+      title?: string;
+      category?: string;
+      content_text: string;
+      approval_number?: string;
+      expires_at?: string | null;
+    }
+  ) =>
+    request<KnowledgeSourceItem>(
+      `/api/v1/kb/projects/${projectId}/sources/${sourceId}/versions`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+  listKnowledgeVersions: (projectId: string, sourceId: string) =>
+    request<KnowledgeVersionItem[]>(
+      `/api/v1/kb/projects/${projectId}/sources/${sourceId}/versions`
+    ),
+  approveKnowledgeSource: (projectId: string, sourceId: string) =>
+    request<KnowledgeSourceItem>(
+      `/api/v1/kb/projects/${projectId}/sources/${sourceId}/approve`,
+      { method: 'POST' }
+    ),
+  revokeKnowledgeSource: (projectId: string, sourceId: string) =>
+    request<KnowledgeSourceItem>(
+      `/api/v1/kb/projects/${projectId}/sources/${sourceId}/revoke`,
+      { method: 'POST' }
+    ),
+  archiveKnowledgeSource: (projectId: string, sourceId: string) =>
+    request<{ id: string; is_archived: boolean }>(
+      `/api/v1/kb/projects/${projectId}/sources/${sourceId}`,
+      { method: 'DELETE' }
+    ),
+  exportKnowledgeMachineReadable: (projectId: string) =>
+    request<MachineReadableExportResponse>(
+      `/api/v1/kb/projects/${projectId}/exports/machine-readable`
     ),
   monitorSummary: (projectId: string) =>
-    request<{
-      implementation_status: string;
-      question_count: number;
-      batch_count: number;
-      supported_capture_modes: string[];
-    }>(`/api/v1/geo/projects/${projectId}/monitor/summary`),
+    request<MonitorSummaryResponse>(`/api/v1/geo/projects/${projectId}/monitor/summary`),
+  listQuestions: (projectId: string) =>
+    request<GeoQuestionItem[]>(`/api/v1/geo/projects/${projectId}/monitor/questions`),
+  createQuestions: (
+    projectId: string,
+    items: {
+      text: string;
+      city?: string;
+      service_line?: string;
+      intent?: string;
+      priority?: 'high' | 'medium' | 'low';
+      source_type?: 'manual' | 'csv' | 'fanout';
+    }[]
+  ) =>
+    request<GeoQuestionItem[]>(`/api/v1/geo/projects/${projectId}/monitor/questions`, {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
+  fanoutPreview: (projectId: string, payload: { topic: string; city?: string }) =>
+    request<
+      {
+        text: string;
+        city: string;
+        service_line: string;
+        intent: string;
+        priority: 'high' | 'medium' | 'low';
+        source_type: 'fanout';
+      }[]
+    >(`/api/v1/geo/projects/${projectId}/monitor/fanout-preview`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listBatches: (projectId: string) =>
+    request<GeoBatchItem[]>(`/api/v1/geo/projects/${projectId}/monitor/batches`),
+  runOnlineBatch: (projectId: string, payload: { platforms: string[]; question_ids?: string[] }) =>
+    request<{ batch: GeoBatchItem; observations: GeoObservationItem[] }>(
+      `/api/v1/geo/projects/${projectId}/monitor/batches/online`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  listObservations: (
+    projectId: string,
+    params?: {
+      batch_id?: string;
+      platform?: string;
+      capture_mode?: string;
+      risk_level?: string;
+      status?: string;
+    }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.batch_id) qs.set('batch_id', params.batch_id);
+    if (params?.platform) qs.set('platform', params.platform);
+    if (params?.capture_mode) qs.set('capture_mode', params.capture_mode);
+    if (params?.risk_level) qs.set('risk_level', params.risk_level);
+    if (params?.status) qs.set('status', params.status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<GeoObservationItem[]>(
+      `/api/v1/geo/projects/${projectId}/monitor/observations${suffix}`
+    );
+  },
+  importManualObservation: (
+    projectId: string,
+    payload: {
+      question_id: string;
+      platform: string;
+      answer_text: string;
+      citation_urls: string[];
+    }
+  ) =>
+    request<GeoObservationItem>(
+      `/api/v1/geo/projects/${projectId}/monitor/observations/manual`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  retryObservation: (projectId: string, observationId: string) =>
+    request<GeoObservationItem>(
+      `/api/v1/geo/projects/${projectId}/monitor/observations/${observationId}/retry`,
+      { method: 'POST' }
+    ),
   workflowStatus: (projectId: string) =>
-    request<{
-      implementation_status: string;
-      task_count: number;
-      draft_count: number;
-    }>(`/api/v1/geo/projects/${projectId}/workflow/status`),
-  reportSummary: (projectId: string) =>
-    request<{
-      implementation_status: string;
-      mention_rate: number | null;
-      citation_rate: number | null;
-      p0_misstatement_count: number;
-      note: string;
-    }>(`/api/v1/geo/projects/${projectId}/reports/summary`),
+    request<WorkflowStatusResponse>(`/api/v1/geo/projects/${projectId}/workflow/status`),
+  listWorkflowTasks: (projectId: string) =>
+    request<WorkflowTaskItem[]>(`/api/v1/geo/projects/${projectId}/workflow/tasks`),
+  createWorkflowTask: (
+    projectId: string,
+    payload: { question_id: string; template_type?: string; channel?: string }
+  ) =>
+    request<WorkflowTaskItem>(`/api/v1/geo/projects/${projectId}/workflow/tasks`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  runWorkflowTask: (
+    projectId: string,
+    taskId: string,
+    payload: { template_type: string; channel: string }
+  ) =>
+    request<{ task: WorkflowTaskItem; draft: WorkflowDraftItem }>(
+      `/api/v1/geo/projects/${projectId}/workflow/tasks/${taskId}/run`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  listWorkflowDrafts: (projectId: string) =>
+    request<WorkflowDraftItem[]>(`/api/v1/geo/projects/${projectId}/workflow/drafts`),
+  createDraftRevision: (
+    projectId: string,
+    draftId: string,
+    payload: { body_md: string; title?: string; channel?: string }
+  ) =>
+    request<WorkflowDraftItem>(
+      `/api/v1/geo/projects/${projectId}/workflow/drafts/${draftId}/revisions`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  approveWorkflowDraft: (projectId: string, draftId: string) =>
+    request<WorkflowDraftItem>(
+      `/api/v1/geo/projects/${projectId}/workflow/drafts/${draftId}/approve`,
+      { method: 'POST' }
+    ),
+  recordDraftPublication: (
+    projectId: string,
+    draftId: string,
+    payload: { channel: string; published_url: string }
+  ) =>
+    request<WorkflowDraftItem>(
+      `/api/v1/geo/projects/${projectId}/workflow/drafts/${draftId}/publications`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  reportSummary: (projectId: string, captureMode?: string) => {
+    const suffix = captureMode ? `?capture_mode=${encodeURIComponent(captureMode)}` : '';
+    return request<ReportSummaryResponse>(
+      `/api/v1/geo/projects/${projectId}/reports/summary${suffix}`
+    );
+  },
+  exportReportMarkdown: (projectId: string, captureMode?: string) => {
+    const suffix = captureMode ? `?capture_mode=${encodeURIComponent(captureMode)}` : '';
+    return request<{ filename: string; content_md: string }>(
+      `/api/v1/geo/projects/${projectId}/reports/export/markdown${suffix}`
+    );
+  },
 };
