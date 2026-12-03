@@ -9,13 +9,22 @@ import {
   GitCompareArrows,
   Link2,
   Save,
+  Send,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { api } from '../../../api/client';
 import type { GeoProject, UserProfile, WorkflowDraftItem } from '../../../api/types';
+import type { GeoTab } from '../../../app/navigation';
+import { SubTabBar } from '../../../shared/geoCharts';
 import { CHANNEL_LABELS, scanMedicalTextLocal, type ChannelType } from '../../../shared/geoPreviewData';
 import { useGeoStore } from '../../../shared/geoStore';
+import AiStudioPanel from './AiStudioPanel';
+import AutoPublishPanel from './AutoPublishPanel';
+
+export type ContentSection = 'studio' | 'review';
+type ReviewSubTab = 'review' | 'publish' | 'records';
 
 const STATUS_LABELS: Record<string, string> = {
   draft: '草稿编辑中',
@@ -27,16 +36,27 @@ const STATUS_LABELS: Record<string, string> = {
 export default function ContentPage({
   project,
   userRole,
+  section = 'review',
+  onNavigate,
 }: {
   project: GeoProject;
   userRole: UserProfile['role'];
+  section?: ContentSection;
+  onNavigate: (tab: GeoTab) => void;
 }) {
   const { focusedDraftId, setFocusedDraftId, notify } = useGeoStore();
   const [drafts, setDrafts] = useState<WorkflowDraftItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  const [reviewTab, setReviewTab] = useState<ReviewSubTab>('review');
   const [activeId, setActiveId] = useState<string>('');
+
+  useEffect(() => {
+    if (section === 'studio') {
+      setActiveId('');
+    }
+  }, [section]);
   const [editorBody, setEditorBody] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [showDiff, setShowDiff] = useState(false);
@@ -138,76 +158,199 @@ export default function ContentPage({
   };
 
   const filteredDrafts = drafts.filter((d) => statusFilter === 'all' || d.status === statusFilter);
+  const allPublications = useMemo(
+    () =>
+      drafts.flatMap((d) =>
+        d.publications.map((p) => ({
+          ...p,
+          draftTitle: d.title,
+          draftId: d.id,
+        }))
+      ),
+    [drafts]
+  );
+
+  if (section === 'studio') {
+    return (
+      <AiStudioPanel
+        project={project}
+        onDraftCreated={(draftId) => {
+          setFocusedDraftId(draftId);
+          setReviewTab('review');
+          onNavigate('content');
+          void loadDrafts();
+        }}
+      />
+    );
+  }
 
   if (!activeDraft) {
     return (
-      <section className="card">
-        <div className="section-head" style={{ marginBottom: 14 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <h2>GEO 信源内容台账与双栏合规审校台</h2>
-            <span className="badge good">已接入 PostgreSQL + 红线硬门禁</span>
+      <>
+        <section className="card">
+          <div className="section-head" style={{ marginBottom: 14 }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <h2>内容审校与发布</h2>
+                <span className="badge good">医美红线硬门禁</span>
+              </div>
+              <p className="muted" style={{ margin: '6px 0 0' }}>
+                双栏医美红线终审签发 → 官方渠道定时自动分发 → 多渠道发布 URL 回链追踪。
+              </p>
+            </div>
+            <button type="button" className="btn primary" onClick={() => onNavigate('content_studio')}>
+              <Sparkles size={15} />
+              前往 AI 合规创作台
+            </button>
           </div>
-          <select className="filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option value="all">全部状态 ({drafts.length})</option>
-            <option value="in_review">待合规终审</option>
-            <option value="approved">已签发可发布</option>
-            <option value="published">已登记发布</option>
-          </select>
-        </div>
 
-        {error && <div className="alert error" style={{ marginBottom: 12 }}>{error}</div>}
+          <SubTabBar<ReviewSubTab>
+            active={reviewTab}
+            onChange={setReviewTab}
+            items={[
+              {
+                id: 'review',
+                label: '待审校台账',
+                count: drafts.length,
+                icon: <FileCheck2 size={14} />,
+              },
+              {
+                id: 'publish',
+                label: '审后自动分发',
+                icon: <Send size={14} />,
+              },
+              {
+                id: 'records',
+                label: '发布回链台账',
+                count: allPublications.length,
+                icon: <Link2 size={14} />,
+              },
+            ]}
+          />
+        </section>
 
-        {loading && drafts.length === 0 ? (
-          <div className="muted" style={{ padding: 20 }}>正在加载内容台账...</div>
-        ) : filteredDrafts.length === 0 ? (
-          <div className="muted" style={{ padding: 24, textAlign: 'center' }}>
-            尚无内容草稿。请先前往「诊断优化」执行五步流水线生成带事实快照的医美合规稿件。
-          </div>
+        {reviewTab === 'publish' ? (
+          <AutoPublishPanel drafts={drafts} onGoReview={() => setReviewTab('review')} />
+        ) : reviewTab === 'records' ? (
+          <section className="card">
+            <div className="section-head" style={{ marginBottom: 14 }}>
+              <div>
+                <h3>多渠道外部发布 URL 回链台账</h3>
+                <span className="muted">真实落库自 geo_publications，支持追踪每篇合规信源的外部发布与复测周期</span>
+              </div>
+            </div>
+            {allPublications.length === 0 ? (
+              <div className="muted" style={{ padding: 24, textAlign: 'center' }}>
+                尚未登记外部发布链接。请在「双栏合规终审」签发内容后登记官网、知乎或公众号链接。
+              </div>
+            ) : (
+              <div className="table-scroll">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>内容标题</th>
+                      <th>分发渠道</th>
+                      <th>发布链接 URL</th>
+                      <th>登记时间</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {allPublications.map((pub) => (
+                      <tr key={pub.id}>
+                        <td><strong>{pub.draftTitle}</strong></td>
+                        <td>
+                          <span className="badge accent">
+                            {CHANNEL_LABELS[pub.channel as ChannelType] || pub.channel}
+                          </span>
+                        </td>
+                        <td>
+                          <a
+                            href={pub.published_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="link-btn"
+                          >
+                            {pub.published_url} <ExternalLink size={12} />
+                          </a>
+                        </td>
+                        <td className="muted">{pub.published_at.slice(0, 16).replace('T', ' ')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
         ) : (
-          <div className="table-scroll">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>内容标题</th>
-                  <th>模板 / 渠道</th>
-                  <th>修订版</th>
-                  <th>事实快照</th>
-                  <th>护栏状态</th>
-                  <th>发布链接</th>
-                  <th>状态</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredDrafts.map((draft) => (
-                  <tr key={draft.id}>
-                    <td><strong>{draft.title}</strong></td>
-                    <td className="muted">{draft.template_type} · {draft.channel}</td>
-                    <td><span className="badge">v{draft.current_revision}</span></td>
-                    <td>{draft.source_snapshots.length} 份锁定快照</td>
-                    <td>
-                      <span className={`badge ${draft.guardrail_report.passed ? 'good' : 'danger'}`}>
-                        {draft.guardrail_report.passed ? '0 拦截' : `${draft.guardrail_report.block_count || 1} 项拦截`}
-                      </span>
-                    </td>
-                    <td>{draft.publications.length} 个</td>
-                    <td>
-                      <span className={`badge ${draft.status === 'approved' || draft.status === 'published' ? 'good' : 'warn'}`}>
-                        {STATUS_LABELS[draft.status] || draft.status}
-                      </span>
-                    </td>
-                    <td>
-                      <button type="button" className="btn primary" onClick={() => openDraft(draft)}>
-                        进入双栏审校台
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <section className="card">
+            <div className="section-head" style={{ marginBottom: 14 }}>
+              <div>
+                <h3>GEO 信源内容台账</h3>
+                <span className="muted">点击任意稿件进入双栏医美合规审校台查看冻结事实快照与修订版本链</span>
+              </div>
+              <select className="filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                <option value="all">全部状态 ({drafts.length})</option>
+                <option value="in_review">待合规终审</option>
+                <option value="approved">已签发可发布</option>
+                <option value="published">已登记发布</option>
+              </select>
+            </div>
+
+            {error && <div className="alert error" style={{ marginBottom: 12 }}>{error}</div>}
+
+            {loading && drafts.length === 0 ? (
+              <div className="muted" style={{ padding: 20 }}>正在加载内容台账...</div>
+            ) : filteredDrafts.length === 0 ? (
+              <div className="muted" style={{ padding: 24, textAlign: 'center' }}>
+                尚无内容草稿。你可以切换到上方「AI 合规创作台」主动创作，或前往「诊断优化」执行五步流水线生成。
+              </div>
+            ) : (
+              <div className="table-scroll">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>内容标题</th>
+                      <th>模板 / 渠道</th>
+                      <th>修订版</th>
+                      <th>事实快照</th>
+                      <th>护栏状态</th>
+                      <th>发布链接</th>
+                      <th>状态</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredDrafts.map((draft) => (
+                      <tr key={draft.id}>
+                        <td><strong>{draft.title}</strong></td>
+                        <td className="muted">{draft.template_type} · {draft.channel}</td>
+                        <td><span className="badge">v{draft.current_revision}</span></td>
+                        <td>{draft.source_snapshots.length} 份锁定快照</td>
+                        <td>
+                          <span className={`badge ${draft.guardrail_report.passed ? 'good' : 'danger'}`}>
+                            {draft.guardrail_report.passed ? '0 拦截' : `${draft.guardrail_report.block_count || 1} 项拦截`}
+                          </span>
+                        </td>
+                        <td>{draft.publications.length} 个</td>
+                        <td>
+                          <span className={`badge ${draft.status === 'approved' || draft.status === 'published' ? 'good' : 'warn'}`}>
+                            {STATUS_LABELS[draft.status] || draft.status}
+                          </span>
+                        </td>
+                        <td>
+                          <button type="button" className="btn primary" onClick={() => openDraft(draft)}>
+                            进入双栏审校台
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
         )}
-      </section>
+      </>
     );
   }
 

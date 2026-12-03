@@ -5,6 +5,7 @@ import {
   Code2,
   Database,
   Download,
+  FileUp,
   History,
   Pencil,
   Plus,
@@ -23,12 +24,15 @@ import type {
   UserProfile,
 } from '../../../api/types';
 import { ModalDialog, SideDrawer } from '../../../shared/geoComponents';
+import { PrototypeBadge, SubTabBar } from '../../../shared/geoCharts';
 import {
   downloadTextFile,
   KNOWLEDGE_CATEGORIES,
   scanMedicalTextLocal,
 } from '../../../shared/geoPreviewData';
 import { useGeoStore } from '../../../shared/geoStore';
+
+type KnowledgeSubTab = 'assets' | 'batch_import';
 
 interface KnowledgePageProps {
   project: GeoProject;
@@ -56,6 +60,7 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  const [subTab, setSubTab] = useState<KnowledgeSubTab>('assets');
   const [category, setCategory] = useState<string>('全部分类');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [search, setSearch] = useState('');
@@ -240,8 +245,8 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
         <div className="section-head" style={{ marginBottom: 14 }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <h2>医美权威事实库（Layer 1 底座）</h2>
-              <span className="badge good">已接入 PostgreSQL · 不可变版本 + 审计留痕</span>
+              <h2>权威事实库</h2>
+              <span className="badge good">不可变版本 · 审校留痕</span>
             </div>
             <p className="muted" style={{ margin: '6px 0 0' }}>
               总计 {counts.total} 份 · 已审核可用 {counts.approved} 份 · 待审核 {counts.draft} 份
@@ -263,12 +268,62 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
           </div>
         </div>
 
+        <div style={{ marginBottom: 14 }}>
+          <SubTabBar<KnowledgeSubTab>
+            active={subTab}
+            onChange={setSubTab}
+            items={[
+              { id: 'assets', label: '事实资产台账', count: counts.total, icon: <Database size={14} /> },
+              { id: 'batch_import', label: '批量文档导入与脱敏', icon: <FileUp size={14} /> },
+            ]}
+          />
+        </div>
+
         {error && (
           <div className="alert error" role="alert" style={{ marginBottom: 14 }}>
             {error}
           </div>
         )}
 
+        {subTab === 'batch_import' ? (
+          <div
+            style={{
+              padding: 28,
+              borderRadius: 12,
+              border: '1.5px dashed var(--border-strong)',
+              background: 'var(--surface-elevated)',
+              textAlign: 'center',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 10,
+            }}
+          >
+            <FileUp size={28} color="var(--accent)" />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <strong>批量上传院区资质 Word / PDF / Excel 档案</strong>
+              <PrototypeBadge line="B 线" note="文档解析 + pgvector 语义切片 · B 线待接后端" />
+            </div>
+            <p className="muted" style={{ maxWidth: 560, margin: 0, lineHeight: 1.6 }}>
+              支持将医院《医疗机构执业许可证》、主诊医生简介、热玛吉/超声炮官方授权函、广审批件及价目说明一键解析切片；入库前自动执行手机号/身份证隐私硬脱敏，全部生成「待审核」草稿由法务签发后生效。
+            </p>
+            <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() =>
+                  notify('批量文档解析器为前端交互设计，当前可先点击右上角「新增权威资料」直接写入 PostgreSQL。')
+                }
+              >
+                选择本地 PDF / Word / Excel 文件
+              </button>
+              <button type="button" className="btn" onClick={() => setSubTab('assets')}>
+                返回实库台账
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
         <div className="filter-bar" style={{ marginBottom: 12 }}>
           <label className="search-box">
             <Search size={15} color="var(--text-muted)" />
@@ -424,6 +479,8 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
               </article>
             ))}
           </div>
+        )}
+          </>
         )}
       </section>
 

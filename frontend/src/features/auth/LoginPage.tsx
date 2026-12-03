@@ -9,7 +9,7 @@ interface LoginPageProps {
 
 export default function LoginPage({ onSuccess }: LoginPageProps) {
   const [email, setEmail] = useState('admin@demo-clinic.local');
-  const [password, setPassword] = useState('');
+  const [password, setPassword] = useState('123456');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -77,7 +77,7 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
 
           <p className="muted" style={{ margin: 0 }}>
             本机演示初始化后可使用 <code>admin@demo-clinic.local</code> /{' '}
-            <code>Demo@2026</code>（仅虚构演示集团）。
+            <code>123456</code>（仅本地演示集团，生产部署请修改强密码）。
           </p>
         </div>
       </form>

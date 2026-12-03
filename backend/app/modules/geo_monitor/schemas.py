@@ -16,7 +16,32 @@ class QuestionCreateRequest(BaseModel):
 
 
 class QuestionBatchCreateRequest(BaseModel):
-    items: list[QuestionCreateRequest] = Field(min_length=1, max_length=200)
+    items: list[QuestionCreateRequest] = Field(min_length=1, max_length=2000)
+
+
+class QuestionImportPreviewItem(BaseModel):
+    text: str
+    original_text: str
+    city: str
+    service_line: str
+    intent: str
+    priority: Literal["high", "medium", "low"]
+    rewritten: bool = False
+
+
+class QuestionImportFileResponse(BaseModel):
+    dry_run: bool
+    filename: str
+    raw_cell_count: int
+    ready_count: int
+    created_count: int
+    skipped_noise: int
+    skipped_duplicate_in_file: int
+    skipped_existing: int
+    service_breakdown: dict[str, int]
+    intent_breakdown: dict[str, int]
+    preview_items: list[QuestionImportPreviewItem]
+    created_items: list[QuestionItem] = Field(default_factory=list)
 
 
 class QuestionItem(BaseModel):

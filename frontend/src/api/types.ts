@@ -137,6 +137,31 @@ export interface GeoQuestionItem {
   created_at: string;
 }
 
+export interface QuestionImportPreviewItem {
+  text: string;
+  original_text: string;
+  city: string;
+  service_line: string;
+  intent: string;
+  priority: 'high' | 'medium' | 'low';
+  rewritten: boolean;
+}
+
+export interface QuestionImportFileResponse {
+  dry_run: boolean;
+  filename: string;
+  raw_cell_count: number;
+  ready_count: number;
+  created_count: number;
+  skipped_noise: number;
+  skipped_duplicate_in_file: number;
+  skipped_existing: number;
+  service_breakdown: Record<string, number>;
+  intent_breakdown: Record<string, number>;
+  preview_items: QuestionImportPreviewItem[];
+  created_items: GeoQuestionItem[];
+}
+
 export interface GeoBatchItem {
   id: string;
   project_id: string;
@@ -292,6 +317,13 @@ export interface WorkflowDraftItem {
   updated_at: string;
 }
 
+export interface ModelRouteStatus {
+  tier: string;
+  primary: string;
+  fallback: string | null;
+  live_keys_configured: Record<string, boolean>;
+}
+
 export interface WorkflowStatusResponse {
   implementation_status: string;
   project_id: string;
@@ -299,4 +331,5 @@ export interface WorkflowStatusResponse {
   blocked_task_count: number;
   draft_count: number;
   pending_review_drafts: number;
+  model_routes?: ModelRouteStatus[];
 }

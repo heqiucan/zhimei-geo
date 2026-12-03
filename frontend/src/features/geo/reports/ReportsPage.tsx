@@ -1,13 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Calculator, Download, Globe2, Printer, ShieldCheck } from 'lucide-react';
+import {
+  BarChart3,
+  Bell,
+  Building2,
+  Calculator,
+  Download,
+  Globe2,
+  Printer,
+  ShieldCheck,
+} from 'lucide-react';
 import { api } from '../../../api/client';
 import type { GeoProject, ReportSummaryResponse } from '../../../api/types';
 import { PlatformVisibilityCard } from '../../../shared/geoComponents';
+import { PrototypeBadge, SubTabBar } from '../../../shared/geoCharts';
 import { downloadTextFile } from '../../../shared/geoPreviewData';
 import { useGeoStore } from '../../../shared/geoStore';
 
+type ReportSubTab = 'summary' | 'clinics' | 'weekly_push';
+
 export default function ReportsPage({ project }: { project: GeoProject }) {
   const { notify } = useGeoStore();
+  const [subTab, setSubTab] = useState<ReportSubTab>('summary');
+  const [allProjects, setAllProjects] = useState<GeoProject[]>([]);
+  const [weeklyPushOn, setWeeklyPushOn] = useState(true);
+  const [weeklyWebhook, setWeeklyWebhook] = useState('');
   const [report, setReport] = useState<ReportSummaryResponse | null>(null);
   const [captureMode, setCaptureMode] = useState('');
   const [loading, setLoading] = useState(true);
@@ -23,7 +39,12 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
     setLoading(true);
     setError('');
     try {
-      setReport(await api.reportSummary(project.id, captureMode || undefined));
+      const [rep, projList] = await Promise.all([
+        api.reportSummary(project.id, captureMode || undefined),
+        api.listProjects(),
+      ]);
+      setReport(rep);
+      setAllProjects(projList);
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载报告失败');
     } finally {
@@ -55,8 +76,8 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
         <div className="section-head">
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <h2>可见性体检报告与 AI 引用信源地图</h2>
-              <span className="badge good">PostgreSQL 真实监测数据聚合</span>
+              <h2>效果报告与对比</h2>
+              <span className="badge good">实采数据实时聚合</span>
             </div>
             <p className="muted" style={{ margin: '6px 0 0' }}>
               {project.city} · {project.clinic_name || project.brand_name} ｜ 有效样本{' '}
@@ -85,10 +106,114 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
             </button>
           </div>
         </div>
+
+        <div style={{ marginTop: 14 }}>
+          <SubTabBar<ReportSubTab>
+            active={subTab}
+            onChange={setSubTab}
+            items={[
+              { id: 'summary', label: '可见度体检报告', icon: <BarChart3 size={14} /> },
+              {
+                id: 'clinics',
+                label: '集团多院区对比',
+                count: allProjects.length,
+                icon: <Building2 size={14} />,
+              },
+              { id: 'weekly_push', label: '定时周报推送', icon: <Bell size={14} /> },
+            ]}
+          />
+        </div>
       </section>
 
       {error && <div className="alert error">{error}</div>}
-      {loading && !report ? (
+
+      {subTab === 'clinics' ? (
+        <section className="card">
+          <div className="section-head" style={{ marginBottom: 14 }}>
+            <div>
+              <h3>集团多院区 GEO 可见度横向对比看板</h3>
+              <span className="muted">已拉取当前集团真实院区项目列表，后续 A 线补全跨院区聚合接口即可实时排行</span>
+            </div>
+            <PrototypeBadge line="A 线" note="跨院区实时聚合 · A 线待接后端" />
+          </div>
+          <div className="table-scroll">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>院区 / 项目</th>
+                  <th>城市</th>
+                  <th>品牌与监测医师</th>
+                  <th>配置竞品数</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {allProjects.map((p) => (
+                  <tr key={p.id} className={p.id === project.id ? 'row-brand-highlight' : ''}>
+                    <td>
+                      <strong>{p.name}</strong>{' '}
+                      {p.id === project.id && <span className="badge accent">当前查看</span>}
+                    </td>
+                    <td>{p.city || '—'}</td>
+                    <td className="muted">
+                      {p.clinic_name || p.brand_name} · {p.doctor_names.length} 位医师
+                    </td>
+                    <td>{p.competitors.length} 家</td>
+                    <td>
+                      <span className="badge good">
+                        {p.id === project.id && report?.mention_rate !== null && report?.mention_rate !== undefined
+                          ? `当前提及率 ${report.mention_rate}%`
+                          : '待汇总对比'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : subTab === 'weekly_push' ? (
+        <section className="card">
+          <div className="section-head" style={{ marginBottom: 14 }}>
+            <div>
+              <h3>高管定时周报与 P0 异常自动推送</h3>
+              <span className="muted">每周一早上 09:00 自动生成各院区可见度周报与竞品排名异动，直推企业微信 / 钉钉群</span>
+            </div>
+            <PrototypeBadge line="A 线" note="定时推送任务 · A 线待接后端" />
+          </div>
+          <div className="grid-2">
+            <div className="field">
+              <label>企业微信 / 钉钉群机器人 Webhook 地址</label>
+              <input
+                placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
+                value={weeklyWebhook}
+                onChange={(e) => setWeeklyWebhook(e.target.value)}
+              />
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 14px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--surface-elevated)' }}>
+              <div>
+                <strong>启用每周一 09:00 自动推送体检周报</strong>
+                <div className="muted">包含可见度环比、P0 误述处理进展与 AI 信源 TOP5</div>
+              </div>
+              <button
+                type="button"
+                aria-label="切换每周自动推送"
+                className={`switch-pill ${weeklyPushOn ? 'on' : ''}`}
+                onClick={() => setWeeklyPushOn((v) => !v)}
+              />
+            </div>
+          </div>
+          <div style={{ marginTop: 14 }}>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => notify('定时周报推送配置已暂存（待 A 线接通后端定时推送接口）。')}
+            >
+              保存周报推送配置
+            </button>
+          </div>
+        </section>
+      ) : loading && !report ? (
         <div className="card muted">正在聚合真实监测报告...</div>
       ) : (
         <>
@@ -195,6 +320,7 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
         </>
       )}
 
+      {subTab === 'summary' && (
       <section className="card">
         <div className="section-head" style={{ marginBottom: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -234,6 +360,7 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
           <span className="muted">{report?.note}</span>
         </div>
       </section>
+      )}
     </>
   );
 }

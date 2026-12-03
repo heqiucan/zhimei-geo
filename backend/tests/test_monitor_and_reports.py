@@ -155,3 +155,88 @@ def test_questions_manual_import_online_batch_retry_and_reports(client, seeded_o
     # Cross-tenant isolation check
     assert client.get(f"/api/v1/geo/projects/{project_id}/monitor/questions", headers=_headers(token_b)).status_code == 404
     assert client.get(f"/api/v1/geo/projects/{project_id}/reports/summary", headers=_headers(token_b)).status_code == 404
+
+
+
+def test_import_questions_gbk_csv_xlsx_and_tab_text(client, seeded_orgs):
+    import io
+    import zipfile
+
+    token_a = _login(client, "admin_a@test.local", "PassA@123")
+    project_id = _create_project(client, token_a)
+
+    # 1. GBK-encoded two-column CSV (exactly like Chinese Windows Excel export)
+    csv_body = (
+        "双眼皮手术,打玻尿酸一针大概多少钱\r\n"
+        "埋线双眼皮 广东,400元一针的除皱针\r\n"
+        "割双眼皮是埋线好还是直接割好?,双眼皮手术\r\n"
+        "武汉皮秒激光正规的祛斑医院,激光祛斑一般价格表\r\n"
+    ).encode("gbk")
+
+    # Dry-run preview first
+    preview = client.post(
+        f"/api/v1/geo/projects/{project_id}/monitor/questions/import-file",
+        headers=_headers(token_a),
+        files={"file": ("医美问题库.csv", csv_body, "text/csv")},
+        data={"dry_run": "true", "rewrite_to_geo": "true"},
+    )
+    assert preview.status_code == 200, preview.text
+    pdata = preview.json()
+    assert pdata["dry_run"] is True
+    assert pdata["raw_cell_count"] == 8
+    assert pdata["skipped_duplicate_in_file"] == 1  # duplicate "双眼皮手术"
+    assert pdata["ready_count"] == 7
+    assert pdata["created_count"] == 0
+    assert "眼部整形" in pdata["service_breakdown"]
+    assert "注射微整" in pdata["service_breakdown"]
+    assert any(item["city"] == "武汉" for item in pdata["preview_items"])
+    assert any(item["intent"] == "避坑与低价风险" for item in pdata["preview_items"])
+
+    # Actual commit import
+    commit_res = client.post(
+        f"/api/v1/geo/projects/{project_id}/monitor/questions/import-file",
+        headers=_headers(token_a),
+        files={"file": ("医美问题库.csv", csv_body, "text/csv")},
+        data={"dry_run": "false", "rewrite_to_geo": "false"},
+    )
+    assert commit_res.status_code == 200, commit_res.text
+    assert commit_res.json()["created_count"] == 7
+
+    # 2. Native .xlsx upload with sharedStrings + service_line filter
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "xl/sharedStrings.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            "<si><t>南京哪家割双眼皮医院比较好</t></si>"
+            "<si><t>超声炮面部一次花多少钱</t></si>"
+            "</sst>",
+        )
+        zf.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<sheetData><row r="1">'
+            '<c r="A1" t="s"><v>0</v></c>'
+            '<c r="B1" t="s"><v>1</v></c>'
+            "</row></sheetData></worksheet>",
+        )
+    xlsx_res = client.post(
+        f"/api/v1/geo/projects/{project_id}/monitor/questions/import-file",
+        headers=_headers(token_a),
+        files={"file": ("桌面题库.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        data={"dry_run": "false", "service_lines": "光电抗衰祛斑"},
+    )
+    assert xlsx_res.status_code == 200, xlsx_res.text
+    assert xlsx_res.json()["created_count"] == 1
+    assert xlsx_res.json()["preview_items"][0]["text"] == "超声炮面部一次花多少钱"
+
+    # 3. Pasted Tab-separated Excel text via raw_text
+    tab_res = client.post(
+        f"/api/v1/geo/projects/{project_id}/monitor/questions/import-file",
+        headers=_headers(token_a),
+        data={"raw_text": "玻尿酸多少钱一支\t自体脂肪丰胸一般费用", "dry_run": "false"},
+    )
+    assert tab_res.status_code == 200, tab_res.text
+    assert tab_res.json()["created_count"] == 2

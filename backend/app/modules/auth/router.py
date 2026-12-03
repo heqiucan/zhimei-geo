@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.app.core.audit import record_audit
+from backend.app.core.config import get_settings
 from backend.app.core.database import get_db
 from backend.app.core.models import Membership, Organization, User
 from backend.app.core.security import (
@@ -67,6 +68,38 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> dict:
         target_id=user.id,
     )
     db.commit()
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "user_id": user.id,
+            "email": user.email,
+            "full_name": user.full_name,
+            "role": membership.role,
+        },
+        "organization": _org_summary(db, org),
+    }
+
+
+@router.post("/share-guest")
+def share_guest_login(db: Session = Depends(get_db)) -> dict:
+    """Passwordless fictional demo login strictly restricted to APP_ENV=share_preview."""
+    if get_settings().app_env != "share_preview":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    user = db.scalar(select(User).where(User.email == "admin@demo-clinic.local", User.is_active.is_(True)))
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="演示账号未初始化。")
+    membership = db.scalar(
+        select(Membership).where(Membership.user_id == user.id, Membership.is_active.is_(True))
+    )
+    if membership is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="演示席位不可用。")
+    org = db.get(Organization, membership.org_id)
+    if org is None or org.status != "active":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="演示空间不可用。")
+
+    token = create_access_token(user_id=user.id, org_id=org.id, role=membership.role)
     return {
         "access_token": token,
         "token_type": "bearer",

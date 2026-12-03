@@ -17,6 +17,7 @@ from backend.app.core.models import (
 from backend.app.core.security import CurrentUser
 from backend.app.infra.probes.parser import analyze_answer
 from backend.app.infra.probes.providers import available_probe_platforms, run_platform_probe
+from backend.app.modules.geo_monitor.importer import parse_and_classify_import
 from backend.app.modules.geo_monitor.schemas import (
     BatchItem,
     FanoutPreviewRequest,
@@ -25,6 +26,8 @@ from backend.app.modules.geo_monitor.schemas import (
     OnlineBatchCreateRequest,
     QuestionBatchCreateRequest,
     QuestionCreateRequest,
+    QuestionImportFileResponse,
+    QuestionImportPreviewItem,
     QuestionItem,
 )
 
@@ -166,6 +169,146 @@ def create_questions(
     for row in created:
         db.refresh(row)
     return [_serialize_question(row) for row in created]
+
+
+def import_questions_file(
+    db: Session,
+    current: CurrentUser,
+    project_id: str,
+    *,
+    filename: str | None,
+    raw_bytes: bytes | None,
+    raw_text: str | None,
+    rewrite_to_geo: bool = False,
+    dry_run: bool = False,
+    service_lines: list[str] | None = None,
+) -> QuestionImportFileResponse:
+    project = _get_project(db, current, project_id)
+    if raw_bytes is None and not (raw_text and raw_text.strip()):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="请上传 CSV / XLSX 文件或粘贴问题文本。",
+        )
+    if raw_bytes is not None and len(raw_bytes) > 5 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="单次上传文件大小不能超过 5 MB。",
+        )
+
+    existing_texts = set(
+        db.scalars(
+            select(GeoQuestion.text).where(
+                GeoQuestion.org_id == current.org_id,
+                GeoQuestion.project_id == project.id,
+                GeoQuestion.is_active.is_(True),
+            )
+        ).all()
+    )
+
+    try:
+        parsed = parse_and_classify_import(
+            filename=filename,
+            raw_bytes=raw_bytes,
+            raw_text=raw_text,
+            default_city=project.city or "",
+            existing_texts=existing_texts,
+            rewrite_to_geo=rewrite_to_geo,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    all_candidates = parsed["candidates"]
+    selected_lines = {s.strip() for s in (service_lines or []) if s.strip()}
+    filtered_candidates = (
+        [c for c in all_candidates if c.service_line in selected_lines]
+        if selected_lines
+        else all_candidates
+    )
+
+    preview_items = [
+        QuestionImportPreviewItem(
+            text=c.text,
+            original_text=c.original_text,
+            city=c.city,
+            service_line=c.service_line,
+            intent=c.intent,
+            priority=c.priority,  # type: ignore[arg-type]
+            rewritten=c.rewritten,
+        )
+        for c in filtered_candidates[:100]
+    ]
+
+    if dry_run:
+        return QuestionImportFileResponse(
+            dry_run=True,
+            filename=filename or "pasted-text.csv",
+            raw_cell_count=parsed["raw_cell_count"],
+            ready_count=len(filtered_candidates),
+            created_count=0,
+            skipped_noise=parsed["skipped_noise"],
+            skipped_duplicate_in_file=parsed["skipped_duplicate_in_file"],
+            skipped_existing=parsed["skipped_existing"],
+            service_breakdown=parsed["service_breakdown"],
+            intent_breakdown=parsed["intent_breakdown"],
+            preview_items=preview_items,
+            created_items=[],
+        )
+
+    if not filtered_candidates:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="未解析到可新增的有效问题（可能全部为空白、噪声或与现有题库重复）。",
+        )
+
+    created_rows: list[GeoQuestion] = []
+    for c in filtered_candidates:
+        row = GeoQuestion(
+            org_id=current.org_id,
+            project_id=project.id,
+            text=c.text,
+            city=c.city,
+            service_line=c.service_line,
+            intent=c.intent,
+            priority=c.priority,
+            source_type="csv",
+        )
+        db.add(row)
+        created_rows.append(row)
+
+    db.flush()
+    record_audit(
+        db,
+        org_id=current.org_id,
+        actor_user_id=current.user_id,
+        action="geo_questions.imported_file",
+        target_type="geo_project",
+        target_id=project.id,
+        detail={
+            "filename": filename or "pasted-text.csv",
+            "created_count": len(created_rows),
+            "rewrite_to_geo": rewrite_to_geo,
+            "skipped_duplicate_in_file": parsed["skipped_duplicate_in_file"],
+            "skipped_existing": parsed["skipped_existing"],
+        },
+    )
+    db.commit()
+    for row in created_rows:
+        db.refresh(row)
+
+    return QuestionImportFileResponse(
+        dry_run=False,
+        filename=filename or "pasted-text.csv",
+        raw_cell_count=parsed["raw_cell_count"],
+        ready_count=len(filtered_candidates),
+        created_count=len(created_rows),
+        skipped_noise=parsed["skipped_noise"],
+        skipped_duplicate_in_file=parsed["skipped_duplicate_in_file"],
+        skipped_existing=parsed["skipped_existing"],
+        service_breakdown=parsed["service_breakdown"],
+        intent_breakdown=parsed["intent_breakdown"],
+        preview_items=preview_items,
+        created_items=[_serialize_question(r) for r in created_rows[:200]],
+    )
 
 
 def deactivate_question(db: Session, current: CurrentUser, project_id: str, question_id: str) -> dict:

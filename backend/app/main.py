@@ -41,8 +41,9 @@ def create_app(*, database_url: str | None = None, frontend_dist: Path | None = 
         return {
             "service": "zhimei-geo",
             "status": "ok",
-            "stage": "sprint-0-foundation",
+            "stage": "modules-1-6",
             "auth_provider": settings.auth_provider,
+            "share_preview": settings.app_env == "share_preview",
         }
 
     app.include_router(auth_router)

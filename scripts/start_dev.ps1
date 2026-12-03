@@ -57,7 +57,7 @@ try {
     Write-Host ''
     Write-Host '======================================================' -ForegroundColor Magenta
     Write-Host "  智媒 GEO · 医美企业版 正在启动: $baseUrl" -ForegroundColor Green
-    Write-Host '  默认演示账号: admin@demo-clinic.local / Demo@2026' -ForegroundColor Yellow
+    Write-Host '  默认演示账号: admin@demo-clinic.local / 123456' -ForegroundColor Yellow
     Write-Host '  提示: 按 Ctrl + C 或关闭本窗口即可停止服务' -ForegroundColor Gray
     Write-Host '======================================================' -ForegroundColor Magenta
     Write-Host ''

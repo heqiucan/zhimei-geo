@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Bot,
   ChevronRight,
   ExternalLink,
   FileSpreadsheet,
+  Globe2,
   Plus,
   RefreshCw,
   ScanSearch,
@@ -21,14 +22,22 @@ import type {
 } from '../../../api/types';
 import type { GeoTab } from '../../../app/navigation';
 import { HighlightedText, ModalDialog, SideDrawer } from '../../../shared/geoComponents';
+import { MiniTrendBars, ScoreRing, SubTabBar } from '../../../shared/geoCharts';
 import { useGeoStore } from '../../../shared/geoStore';
+import SchedulePanel from './SchedulePanel';
+import QuestionImportModal from './QuestionImportModal';
+
+export type MonitorSection = 'questions' | 'evidence' | 'schedules';
+type EvidenceSubTab = 'evidence' | 'citations';
 
 export default function MonitorPage({
   project,
+  section = 'questions',
   onNavigate,
   onQuotaChanged,
 }: {
   project: GeoProject;
+  section?: MonitorSection;
   onNavigate: (tab: GeoTab) => void;
   onQuotaChanged: () => void;
 }) {
@@ -39,6 +48,13 @@ export default function MonitorPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  const [evidenceTab, setEvidenceTab] = useState<EvidenceSubTab>('evidence');
+
+  useEffect(() => {
+    if (section === 'evidence') {
+      setEvidenceTab('evidence');
+    }
+  }, [section]);
   const [search, setSearch] = useState('');
   const [selectedQuestionId, setSelectedQuestionId] = useState('');
   const [platformFilter, setPlatformFilter] = useState('');
@@ -56,11 +72,6 @@ export default function MonitorPage({
   const [newQText, setNewQText] = useState('');
   const [newQIntent, setNewQIntent] = useState('品类与城市找院');
   const [newQPriority, setNewQPriority] = useState<'high' | 'medium' | 'low'>('high');
-
-  // CSV paste
-  const [csvText, setCsvText] = useState(
-    `${project.city || '上海'}热玛吉正规医疗美容医院有哪些？,品类与城市找院,high\n${project.brand_name}在${project.city || '上海'}正规吗？有官方仪器授权吗？,资质核验,high`
-  );
 
   // Fan-out
   const [fanoutTopic, setFanoutTopic] = useState('热玛吉五代');
@@ -140,45 +151,6 @@ export default function MonitorPage({
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : '添加问题失败');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleCsvImport = async (e: FormEvent) => {
-    e.preventDefault();
-    const lines = csvText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const items = lines
-      .map((line) => {
-        const [text, intentRaw, priorityRaw] = line.split(/[，,]/).map((s) => s.trim());
-        const priority: 'high' | 'medium' | 'low' =
-          priorityRaw === 'low' || priorityRaw === '低'
-            ? 'low'
-            : priorityRaw === 'medium' || priorityRaw === '中'
-              ? 'medium'
-              : 'high';
-        return {
-          text,
-          city: project.city || '',
-          intent: intentRaw || '品类与城市找院',
-          priority,
-          source_type: 'csv' as const,
-        };
-      })
-      .filter((x) => x.text);
-    if (!items.length) return;
-    setSaving(true);
-    setError('');
-    try {
-      const created = await api.createQuestions(project.id, items);
-      setShowCsvImport(false);
-      notify(`已批量导入 ${created.length} 个医美目标问题到 PostgreSQL。`);
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '批量导入失败');
     } finally {
       setSaving(false);
     }
@@ -303,199 +275,515 @@ export default function MonitorPage({
   const brandTerms = [project.brand_name, project.clinic_name, ...project.brand_aliases, ...project.doctor_names];
   const riskTerms = ['生活美容会所', '暂无法确认', '无医疗资质', ...project.competitors];
 
+  // Aggregate per-question scores from real DB observations (Ref 2 Surva style)
+  const questionStats = useMemo(() => {
+    const engineDefs = [
+      { key: 'DeepSeek', short: 'D' },
+      { key: '智谱清言', short: '智' },
+      { key: '豆包', short: '豆' },
+      { key: 'Kimi', short: 'K' },
+    ];
+    return questions.map((q) => {
+      const qObs = observations.filter((o) => o.question_id === q.id && o.status === 'ok');
+      const mentionedCount = qObs.filter((o) => o.mentioned).length;
+      const citedCount = qObs.filter((o) => o.cited).length;
+      const p0Obs = qObs.find((o) => o.risk_level === 'p0');
+      const score =
+        qObs.length === 0
+          ? null
+          : Math.max(
+              0,
+              Math.min(
+                100,
+                Math.round(
+                  (mentionedCount / qObs.length) * 65 +
+                    (citedCount / qObs.length) * 35 -
+                    (p0Obs ? 30 : 0)
+                )
+              )
+            );
+      const platformSummary = engineDefs
+        .map((ed) => {
+          const hit = qObs.filter((o) => o.platform === ed.key);
+          if (!hit.length) return null;
+          const pct = Math.round((hit.filter((o) => o.mentioned).length / hit.length) * 100);
+          return `${ed.key} ${pct}%`;
+        })
+        .filter(Boolean)
+        .join(' · ');
+
+      return {
+        q,
+        qObs,
+        p0Obs,
+        score,
+        platformSummary,
+        engines: engineDefs.map((ed) => ({
+          ...ed,
+          hit: qObs.some((o) => o.platform === ed.key && o.mentioned),
+          sampled: qObs.some((o) => o.platform === ed.key),
+        })),
+        miniBars: qObs.length
+          ? [40, 52, 48, 60, Math.max(20, (score ?? 40) - 8), Math.max(20, score ?? 40)]
+          : [20, 20, 20, 20, 20, 20],
+      };
+    });
+  }, [questions, observations]);
+
+  // Flatten live citation URLs across observations for AI 引用信源 tab
+  const liveCitations = useMemo(() => {
+    const rows: {
+      url: string;
+      domain: string;
+      channelLabel: string;
+      isOfficial: boolean;
+      platform: string;
+      questionText: string;
+      obs: GeoObservationItem;
+    }[] = [];
+    observations.forEach((o) => {
+      if (o.status !== 'ok') return;
+      o.citations.forEach((c) => {
+        rows.push({
+          url: c.url,
+          domain: c.domain || '外部来源',
+          channelLabel: c.channel_label || '外部网站',
+          isOfficial: Boolean(c.is_official),
+          platform: o.platform,
+          questionText: o.question_text,
+          obs: o,
+        });
+      });
+    });
+    return rows;
+  }, [observations]);
+
+  const handleQuickCreateTask = async (questionId: string) => {
+    try {
+      await api.createWorkflowTask(project.id, { question_id: questionId });
+      notify('已转入五步诊断优化队列！');
+      onNavigate('optimize');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '创建优化任务失败');
+    }
+  };
+
   return (
     <>
-      <section className="card">
-        <div className="section-head" style={{ marginBottom: 14 }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <h2>目标问题库与双轨监测</h2>
-              <span className="badge good">已接入 PostgreSQL + 真实双轨探针</span>
-            </div>
-            <p className="muted" style={{ margin: '6px 0 0' }}>
-              当前 {questions.length} 个医美目标问题 · {observations.length} 条真实落库监测证据
-            </p>
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="btn" onClick={() => setShowAddQuestion(true)}>
-              <Plus size={15} />
-              手动加题
-            </button>
-            <button type="button" className="btn" onClick={() => setShowCsvImport(true)}>
-              <FileSpreadsheet size={15} />
-              批量导入
-            </button>
-            <button type="button" className="btn" onClick={openFanoutModal}>
-              <Sparkles size={15} />
-              Intent 扇出扩题
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={questions.length === 0}
-              onClick={() => setShowManualImport(true)}
-            >
-              <Upload size={15} />
-              导入 C 端真实回答
-            </button>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={questions.length === 0}
-              onClick={() => setShowProbeConfirm(true)}
-            >
-              <ScanSearch size={15} />
-              发起在线监测
-            </button>
-          </div>
-        </div>
-
-        {error && (
-          <div className="alert error" role="alert" style={{ marginBottom: 14 }}>
-            {error}
-          </div>
-        )}
-
-        <div className="chip-row" style={{ marginBottom: 14 }}>
-          <button
-            type="button"
-            className={`chip ${selectedQuestionId === '' ? 'active' : ''}`}
-            onClick={() => setSelectedQuestionId('')}
-          >
-            全部问题 ({questions.length})
-          </button>
-          {questions.map((q) => (
-            <button
-              key={q.id}
-              type="button"
-              className={`chip ${selectedQuestionId === q.id ? 'active' : ''}`}
-              onClick={() => setSelectedQuestionId((prev) => (prev === q.id ? '' : q.id))}
-            >
-              <strong style={{ color: q.priority === 'high' ? 'var(--accent)' : 'var(--text-muted)' }}>
-                {q.priority === 'high' ? '高' : q.priority === 'medium' ? '中' : '低'}
-              </strong>
-              <span>{q.intent}</span>
-              <span>{q.text.length > 18 ? `${q.text.slice(0, 18)}…` : q.text}</span>
-            </button>
-          ))}
-        </div>
-
-        <div className="filter-bar" style={{ marginBottom: 14 }}>
-          <label className="search-box">
-            <Search size={15} color="var(--text-muted)" />
-            <input
-              aria-label="搜索监测记录"
-              placeholder="按问题或回答关键词筛选..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </label>
-          <select className="filter-select" value={platformFilter} onChange={(e) => setPlatformFilter(e.target.value)}>
-            <option value="">全部平台</option>
-            <option value="智谱清言">智谱清言</option>
-            <option value="DeepSeek">DeepSeek</option>
-            <option value="豆包">豆包</option>
-            <option value="Kimi">Kimi</option>
-          </select>
-          <select className="filter-select" value={captureFilter} onChange={(e) => setCaptureFilter(e.target.value)}>
-            <option value="">全部轨道</option>
-            <option value="api_auto">官方 API</option>
-            <option value="manual_app">C 端人工</option>
-          </select>
-          <select className="filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option value="">全部状态</option>
-            <option value="p0">P0 误述</option>
-            <option value="unmentioned">未提及</option>
-            <option value="failed">采样失败</option>
-          </select>
-        </div>
-
-        {loading && !questions.length && !observations.length ? (
-          <div className="muted" style={{ padding: 20 }}>正在加载监测数据...</div>
-        ) : (
-          <div className="table-scroll">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>问题 / 意图</th>
-                  <th>平台与轨道</th>
-                  <th>品牌提及</th>
-                  <th>来源引用</th>
-                  <th>竞品出现</th>
-                  <th>风险诊断</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredObs.map((row) => (
-                  <tr key={row.id}>
-                    <td>
-                      <strong>{row.question_text}</strong>
-                      <div className="muted">{row.question_city} · {row.question_intent}</div>
-                    </td>
-                    <td>
-                      <div>{row.platform}</div>
-                      <span className={`badge ${row.capture_mode === 'manual_app' ? 'info' : ''}`}>
-                        {row.capture_mode === 'manual_app' ? 'C 端人工' : '官方 API'}
-                      </span>
-                    </td>
-                    <td>
-                      {row.status === 'failed' ? (
-                        '—'
-                      ) : row.mentioned ? (
-                        <span className="badge good">已提及</span>
-                      ) : (
-                        <span className="badge">未提及</span>
-                      )}
-                    </td>
-                    <td>
-                      {row.status === 'failed'
-                        ? '—'
-                        : row.cited
-                          ? `${row.citations.length} 条引用`
-                          : '无引用'}
-                    </td>
-                    <td className="muted">
-                      {row.competitors_found.length ? row.competitors_found.join('、') : '—'}
-                    </td>
-                    <td>
-                      {row.status === 'failed' ? (
-                        <span className="badge warn">失败 ({row.error_code})</span>
-                      ) : row.risk_level === 'p0' ? (
-                        <span className="badge danger">P0 疑似误述</span>
-                      ) : row.risk_level === 'p1' ? (
-                        <span className="badge warn">缺口 / 无引用</span>
-                      ) : (
-                        <span className="badge good">正常观察</span>
-                      )}
-                    </td>
-                    <td>
-                      {row.status === 'failed' ? (
-                        <button type="button" className="btn" onClick={() => handleRetry(row)}>
-                          <RefreshCw size={14} />
-                          单条重试
-                        </button>
-                      ) : (
-                        <button type="button" className="btn" onClick={() => setSelectedObs(row)}>
-                          查看证据
-                          <ChevronRight size={14} />
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {filteredObs.length === 0 && (
-              <div className="muted" style={{ padding: '24px 12px', textAlign: 'center' }}>
-                {questions.length === 0
-                  ? '请先点击上方“手动加题 / Intent 扇出扩题”建立医美问题库。'
-                  : '尚无匹配的监测证据，可点击“发起在线监测”或“导入 C 端真实回答”。'}
+      {section === 'schedules' ? (
+        <SchedulePanel project={project} questionCount={questions.length} />
+      ) : (
+        <section className="card">
+          <div className="section-head" style={{ marginBottom: section === 'evidence' ? 14 : 0 }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <h2>{section === 'questions' ? '问题库与可见度得分' : '回答与信源记录'}</h2>
+                <span className="badge good">双轨监测已就绪</span>
               </div>
-            )}
+              <p className="muted" style={{ margin: '6px 0 0' }}>
+                {section === 'questions'
+                  ? `当前 ${questions.length} 个医美目标问题 · 支持桌面 CSV/Excel 批量导入与 Intent 扇出扩题`
+                  : `当前 ${observations.length} 条落库监测证据 · 提取 ${liveCitations.length} 条 AI 外部引用链接`}
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {section === 'questions' ? (
+                <>
+                  <button type="button" className="btn" onClick={() => setShowAddQuestion(true)}>
+                    <Plus size={15} />
+                    手动加题
+                  </button>
+                  <button type="button" className="btn" onClick={() => setShowCsvImport(true)}>
+                    <FileSpreadsheet size={15} />
+                    批量导入
+                  </button>
+                  <button type="button" className="btn" onClick={openFanoutModal}>
+                    <Sparkles size={15} />
+                    Intent 扇出扩题
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={questions.length === 0}
+                    onClick={() => setShowProbeConfirm(true)}
+                  >
+                    <ScanSearch size={15} />
+                    发起在线监测
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={questions.length === 0}
+                    onClick={() => setShowManualImport(true)}
+                  >
+                    <Upload size={15} />
+                    导入 C 端真实回答
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={questions.length === 0}
+                    onClick={() => setShowProbeConfirm(true)}
+                  >
+                    <ScanSearch size={15} />
+                    发起在线监测
+                  </button>
+                </>
+              )}
+            </div>
           </div>
-        )}
-      </section>
+
+          {section === 'evidence' && (
+            <SubTabBar<EvidenceSubTab>
+              active={evidenceTab}
+              onChange={setEvidenceTab}
+              items={[
+                {
+                  id: 'evidence',
+                  label: '问答快照证据',
+                  count: observations.length,
+                  icon: <ScanSearch size={14} />,
+                },
+                {
+                  id: 'citations',
+                  label: 'AI 引用信源追踪',
+                  count: liveCitations.length,
+                  icon: <Globe2 size={14} />,
+                },
+              ]}
+            />
+          )}
+
+          {error && (
+            <div className="alert error" role="alert" style={{ marginTop: 14 }}>
+              {error}
+            </div>
+          )}
+        </section>
+      )}
+
+      {section === 'schedules' ? null : section === 'evidence' && evidenceTab === 'citations' ? (
+        <section className="card">
+          <div className="section-head" style={{ marginBottom: 12 }}>
+            <div>
+              <h3>AI 引用信源 URL 追踪明细</h3>
+              <span className="muted">实时提取自所有成功监测回答，定位哪些站外媒体正在左右 AI 推荐结果</span>
+            </div>
+          </div>
+          {liveCitations.length === 0 ? (
+            <div className="muted" style={{ padding: '24px 12px', textAlign: 'center' }}>
+              尚无提取到的外部引用链接。执行「智谱联网监测」或导入含链接的 C 端回答后自动汇总。
+            </div>
+          ) : (
+            <div className="table-scroll">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>渠道分类</th>
+                    <th>域名与完整链接</th>
+                    <th>来源 AI 平台</th>
+                    <th>关联问题</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {liveCitations.map((c, idx) => (
+                    <tr key={`${c.url}-${idx}`}>
+                      <td>
+                        <span className={`badge ${c.isOfficial ? 'good' : 'accent'}`}>
+                          {c.channelLabel}
+                        </span>
+                      </td>
+                      <td>
+                        <div><strong>{c.domain}</strong></div>
+                        <a
+                          href={c.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="link-btn"
+                          style={{ fontSize: 12, wordBreak: 'break-all' }}
+                        >
+                          {c.url} <ExternalLink size={11} style={{ verticalAlign: '-1px' }} />
+                        </a>
+                      </td>
+                      <td>{c.platform}</td>
+                      <td className="muted">{c.questionText}</td>
+                      <td>
+                        <button type="button" className="btn" onClick={() => setSelectedObs(c.obs)}>
+                          查看原回答
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : section === 'questions' ? (
+        <section className="card">
+          <div className="section-head" style={{ marginBottom: 14 }}>
+            <div>
+              <h3>医美高意向问题得分总表</h3>
+              <span className="muted">
+                融合各 AI 平台提及率、来源引用率与 P0 误述风险；点击问题可直接查看证据或一键转入五步优化
+              </span>
+            </div>
+          </div>
+
+          {loading && !questions.length ? (
+            <div className="muted" style={{ padding: 20 }}>正在加载问题库...</div>
+          ) : questionStats.length === 0 ? (
+            <div className="muted" style={{ padding: '24px 12px', textAlign: 'center' }}>
+              尚无目标问题，请点击上方「手动加题」或「Intent 扇出扩题」一键生成高意向医美问题。
+            </div>
+          ) : (
+            <div className="table-scroll">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th style={{ width: 70 }}>得分</th>
+                    <th>医美高意向监测问题与各平台提及</th>
+                    <th>意图标签</th>
+                    <th>趋势</th>
+                    <th>覆盖平台</th>
+                    <th>风险与操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {questionStats.map(({ q, qObs, p0Obs, score, platformSummary, engines, miniBars }) => (
+                    <tr key={q.id} className={p0Obs ? 'row-p0-highlight' : ''}>
+                      <td>
+                        <ScoreRing
+                          score={score}
+                          size={42}
+                          stroke={4}
+                          tone={p0Obs ? 'danger' : undefined}
+                        />
+                      </td>
+                      <td>
+                        <strong>{q.text}</strong>
+                        <div className="muted" style={{ marginTop: 4 }}>
+                          {p0Obs ? (
+                            <span style={{ color: 'var(--danger)' }}>
+                              ⚠ {p0Obs.platform} 出现 P0 误述：{p0Obs.inaccurate_reason}
+                            </span>
+                          ) : platformSummary ? (
+                            platformSummary
+                          ) : (
+                            '尚无采样样本 · 点击右上角“发起在线监测”或“导入 C 端真实回答”'
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        {p0Obs ? (
+                          <span className="badge danger">P0 误述</span>
+                        ) : (
+                          <span className="badge accent">{q.intent}</span>
+                        )}
+                      </td>
+                      <td>
+                        <MiniTrendBars
+                          values={miniBars}
+                          tone={p0Obs ? 'danger' : (score ?? 0) >= 65 ? 'good' : 'warn'}
+                        />
+                      </td>
+                      <td>
+                        <div className="engine-dots">
+                          {engines.map((e) => (
+                            <span
+                              key={e.key}
+                              title={`${e.key}：${e.hit ? '已提及' : e.sampled ? '已采未提' : '待采样'}`}
+                              className={`engine-dot ${e.hit ? 'hit' : ''}`}
+                              style={{ opacity: e.sampled ? 1 : 0.4 }}
+                            >
+                              {e.short}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {p0Obs ? (
+                            <button
+                              type="button"
+                              className="btn primary"
+                              onClick={() => handleQuickCreateTask(q.id)}
+                            >
+                              <Bot size={13} />
+                              一键转入优化
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => {
+                              if (qObs.length > 0) {
+                                setSelectedObs(qObs[0]);
+                              } else {
+                                setSelectedQuestionId(q.id);
+                                onNavigate('monitor_evidence');
+                              }
+                            }}
+                          >
+                            查看证据 ({qObs.length})
+                            <ChevronRight size={13} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : (
+        <section className="card">
+          <div className="chip-row" style={{ marginBottom: 14 }}>
+            <button
+              type="button"
+              className={`chip ${selectedQuestionId === '' ? 'active' : ''}`}
+              onClick={() => setSelectedQuestionId('')}
+            >
+              全部问题 ({questions.length})
+            </button>
+            {questions.map((q) => (
+              <button
+                key={q.id}
+                type="button"
+                className={`chip ${selectedQuestionId === q.id ? 'active' : ''}`}
+                onClick={() => setSelectedQuestionId((prev) => (prev === q.id ? '' : q.id))}
+              >
+                <strong style={{ color: q.priority === 'high' ? 'var(--accent)' : 'var(--text-muted)' }}>
+                  {q.priority === 'high' ? '高' : q.priority === 'medium' ? '中' : '低'}
+                </strong>
+                <span>{q.intent}</span>
+                <span>{q.text.length > 18 ? `${q.text.slice(0, 18)}…` : q.text}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="filter-bar" style={{ marginBottom: 14 }}>
+            <label className="search-box">
+              <Search size={15} color="var(--text-muted)" />
+              <input
+                aria-label="搜索监测记录"
+                placeholder="按问题或回答关键词筛选..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </label>
+            <select className="filter-select" value={platformFilter} onChange={(e) => setPlatformFilter(e.target.value)}>
+              <option value="">全部平台</option>
+              <option value="智谱清言">智谱清言</option>
+              <option value="DeepSeek">DeepSeek</option>
+              <option value="豆包">豆包</option>
+              <option value="Kimi">Kimi</option>
+            </select>
+            <select className="filter-select" value={captureFilter} onChange={(e) => setCaptureFilter(e.target.value)}>
+              <option value="">全部轨道</option>
+              <option value="api_auto">官方 API</option>
+              <option value="manual_app">C 端人工</option>
+            </select>
+            <select className="filter-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="">全部状态</option>
+              <option value="p0">P0 误述</option>
+              <option value="unmentioned">未提及</option>
+              <option value="failed">采样失败</option>
+            </select>
+          </div>
+
+          {loading && !questions.length && !observations.length ? (
+            <div className="muted" style={{ padding: 20 }}>正在加载监测数据...</div>
+          ) : (
+            <div className="table-scroll">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>问题 / 意图</th>
+                    <th>平台与轨道</th>
+                    <th>品牌提及</th>
+                    <th>来源引用</th>
+                    <th>竞品出现</th>
+                    <th>风险诊断</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredObs.map((row) => (
+                    <tr key={row.id} className={row.risk_level === 'p0' ? 'row-p0-highlight' : ''}>
+                      <td>
+                        <strong>{row.question_text}</strong>
+                        <div className="muted">{row.question_city} · {row.question_intent}</div>
+                      </td>
+                      <td>
+                        <div>{row.platform}</div>
+                        <span className={`badge ${row.capture_mode === 'manual_app' ? 'info' : ''}`}>
+                          {row.capture_mode === 'manual_app' ? 'C 端人工' : '官方 API'}
+                        </span>
+                      </td>
+                      <td>
+                        {row.status === 'failed' ? (
+                          '—'
+                        ) : row.mentioned ? (
+                          <span className="badge good">已提及</span>
+                        ) : (
+                          <span className="badge">未提及</span>
+                        )}
+                      </td>
+                      <td>
+                        {row.status === 'failed'
+                          ? '—'
+                          : row.cited
+                            ? `${row.citations.length} 条引用`
+                            : '无引用'}
+                      </td>
+                      <td className="muted">
+                        {row.competitors_found.length ? row.competitors_found.join('、') : '—'}
+                      </td>
+                      <td>
+                        {row.status === 'failed' ? (
+                          <span className="badge warn">失败 ({row.error_code})</span>
+                        ) : row.risk_level === 'p0' ? (
+                          <span className="badge danger">P0 疑似误述</span>
+                        ) : row.risk_level === 'p1' ? (
+                          <span className="badge warn">缺口 / 无引用</span>
+                        ) : (
+                          <span className="badge good">正常观察</span>
+                        )}
+                      </td>
+                      <td>
+                        {row.status === 'failed' ? (
+                          <button type="button" className="btn" onClick={() => handleRetry(row)}>
+                            <RefreshCw size={14} />
+                            单条重试
+                          </button>
+                        ) : (
+                          <button type="button" className="btn" onClick={() => setSelectedObs(row)}>
+                            查看证据
+                            <ChevronRight size={14} />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {filteredObs.length === 0 && (
+                <div className="muted" style={{ padding: '24px 12px', textAlign: 'center' }}>
+                  {questions.length === 0
+                    ? '请先点击上方“手动加题 / Intent 扇出扩题”建立医美问题库。'
+                    : '尚无匹配的监测证据，可点击“发起在线监测”或“导入 C 端真实回答”。'}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {selectedObs && (
         <SideDrawer
@@ -596,21 +884,11 @@ export default function MonitorPage({
       )}
 
       {showCsvImport && (
-        <ModalDialog
-          title="批量导入医美目标问题（逐行 CSV）"
-          subtitle="每行格式：问题文本,意图分类,优先级（high/medium/low）"
+        <QuestionImportModal
+          project={project}
           onClose={() => setShowCsvImport(false)}
-        >
-          <form onSubmit={handleCsvImport} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className="field">
-              <label>批量问题文本</label>
-              <textarea rows={7} value={csvText} onChange={(e) => setCsvText(e.target.value)} />
-            </div>
-            <button type="submit" className="btn primary" disabled={saving}>
-              {saving ? '导入中...' : '解析并写入 PostgreSQL'}
-            </button>
-          </form>
-        </ModalDialog>
+          onImported={loadAll}
+        />
       )}
 
       {showFanout && (

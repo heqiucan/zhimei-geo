@@ -10,6 +10,7 @@ import type {
   MachineReadableExportResponse,
   MemberItem,
   MonitorSummaryResponse,
+  QuestionImportFileResponse,
   ReportSummaryResponse,
   WorkflowDraftItem,
   WorkflowStatusResponse,
@@ -33,7 +34,8 @@ export function setStoredToken(token: string | null): void {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
   const headers = new Headers(init.headers);
-  if (!headers.has('Content-Type') && init.body) {
+  const isFormData = typeof FormData !== 'undefined' && init.body instanceof FormData;
+  if (!headers.has('Content-Type') && init.body && !isFormData) {
     headers.set('Content-Type', 'application/json');
   }
   if (token) {
@@ -44,7 +46,18 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     let detail = `请求失败 (${response.status})`;
     try {
       const body = await response.json();
-      if (body?.detail) detail = String(body.detail);
+      if (typeof body?.detail === 'string') {
+        detail = body.detail;
+      } else if (Array.isArray(body?.detail)) {
+        detail = body.detail
+          .map((item: { msg?: string; loc?: unknown[] }) =>
+            item?.msg ? String(item.msg) : JSON.stringify(item)
+          )
+          .slice(0, 3)
+          .join('；');
+      } else if (body?.detail) {
+        detail = JSON.stringify(body.detail);
+      }
     } catch {
       // Keep status fallback
     }
@@ -57,7 +70,14 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  health: () => request<{ service: string; status: string; stage: string }>('/api/health'),
+  health: () =>
+    request<{ service: string; status: string; stage: string; share_preview?: boolean }>(
+      '/api/health'
+    ),
+  shareGuestLogin: () =>
+    request<AuthSession & { access_token: string }>('/api/v1/auth/share-guest', {
+      method: 'POST',
+    }),
   login: (email: string, password: string) =>
     request<AuthSession & { access_token: string }>('/api/v1/auth/login', {
       method: 'POST',
@@ -200,6 +220,32 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ items }),
     }),
+  importQuestionsFile: (
+    projectId: string,
+    params: {
+      file?: File | null;
+      rawText?: string;
+      rewriteToGeo?: boolean;
+      dryRun?: boolean;
+      serviceLines?: string[];
+    }
+  ) => {
+    const form = new FormData();
+    if (params.file) form.append('file', params.file);
+    if (params.rawText) form.append('raw_text', params.rawText);
+    form.append('rewrite_to_geo', String(Boolean(params.rewriteToGeo)));
+    form.append('dry_run', String(Boolean(params.dryRun)));
+    if (params.serviceLines && params.serviceLines.length > 0) {
+      form.append('service_lines', params.serviceLines.join(','));
+    }
+    return request<QuestionImportFileResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/questions/import-file`,
+      {
+        method: 'POST',
+        body: form,
+      }
+    );
+  },
   fanoutPreview: (projectId: string, payload: { topic: string; city?: string }) =>
     request<
       {

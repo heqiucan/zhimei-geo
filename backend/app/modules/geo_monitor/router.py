@@ -1,7 +1,7 @@
 """Dual-track monitoring HTTP routes (A-line owned)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
@@ -14,6 +14,7 @@ from backend.app.modules.geo_monitor.schemas import (
     ObservationItem,
     OnlineBatchCreateRequest,
     QuestionBatchCreateRequest,
+    QuestionImportFileResponse,
     QuestionItem,
 )
 
@@ -46,6 +47,37 @@ def create_questions(
     db: Session = Depends(get_db),
 ) -> list[QuestionItem]:
     return service.create_questions(db, current, project_id, payload)
+
+
+@router.post(
+    "/questions/import-file",
+    response_model=QuestionImportFileResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def import_questions_file(
+    project_id: str,
+    file: UploadFile | None = File(default=None),
+    raw_text: str | None = Form(default=None),
+    rewrite_to_geo: bool = Form(default=False),
+    dry_run: bool = Form(default=False),
+    service_lines: str = Form(default=""),
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> QuestionImportFileResponse:
+    raw_bytes = await file.read() if file is not None else None
+    filename = file.filename if file is not None else None
+    picked_lines = [s.strip() for s in service_lines.split(",") if s.strip()] if service_lines else None
+    return service.import_questions_file(
+        db,
+        current,
+        project_id,
+        filename=filename,
+        raw_bytes=raw_bytes,
+        raw_text=raw_text,
+        rewrite_to_geo=rewrite_to_geo,
+        dry_run=dry_run,
+        service_lines=picked_lines,
+    )
 
 
 @router.delete("/questions/{question_id}")

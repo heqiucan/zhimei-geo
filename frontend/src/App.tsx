@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Building2, Users } from 'lucide-react';
 import { api, getStoredToken, setStoredToken } from './api/client';
 import type { AuthSession, GeoProject } from './api/types';
 import AppShell from './app/AppShell';
@@ -13,46 +14,85 @@ import ProjectsPage from './features/geo/projects/ProjectsPage';
 import ReportsPage from './features/geo/reports/ReportsPage';
 import OptimizePage from './features/geo/workflow/OptimizePage';
 import { FloatingToast } from './shared/geoComponents';
+import { SubTabBar } from './shared/geoCharts';
 import { GeoStoreProvider } from './shared/geoStore';
 
 const THEME_KEY = 'zhimei_geo_theme';
+const RETURN_URL_KEY = 'zhimei_geo_return_url';
+
 const VALID_VIEWS: ShellView[] = [
   'projects',
   'members',
   'overview',
   'knowledge',
   'monitor',
+  'monitor_evidence',
+  'monitor_schedules',
   'optimize',
+  'content_studio',
   'content',
   'reports',
 ];
 
-function parseHash(): { view: ShellView; projectId: string } {
+function readHostQueryParams(): {
+  themeParam: 'dark' | 'light' | null;
+  projectIdParam: string;
+  returnUrlParam: string;
+} {
+  const params = new URLSearchParams(window.location.search);
+  const rawTheme = params.get('theme');
+  const themeParam = rawTheme === 'dark' || rawTheme === 'light' ? rawTheme : null;
+  const projectIdParam = params.get('project_id') || params.get('project') || '';
+  const rawReturn = params.get('return_url') || '';
+  const safeReturn = /^https?:\/\/|^\//.test(rawReturn) ? rawReturn : '';
+  if (safeReturn) {
+    sessionStorage.setItem(RETURN_URL_KEY, safeReturn);
+  }
+  return {
+    themeParam,
+    projectIdParam,
+    returnUrlParam: safeReturn || sessionStorage.getItem(RETURN_URL_KEY) || '',
+  };
+}
+
+function parseHash(): { view: ShellView; projectId: string; hasExplicitView: boolean } {
   const raw = window.location.hash.replace(/^#\/?/, '');
   const [path, query = ''] = raw.split('?');
   const params = new URLSearchParams(query);
-  const view = VALID_VIEWS.includes(path as ShellView) ? (path as ShellView) : 'projects';
-  return { view, projectId: params.get('project') || '' };
+  const valid = VALID_VIEWS.includes(path as ShellView);
+  return {
+    view: valid ? (path as ShellView) : 'overview',
+    projectId: params.get('project') || '',
+    hasExplicitView: valid,
+  };
 }
 
 function writeHash(view: ShellView, projectId: string) {
-  const next = projectId && view !== 'projects' && view !== 'members'
-    ? `#/${view}?project=${encodeURIComponent(projectId)}`
-    : `#/${view}`;
+  const next =
+    projectId && view !== 'projects' && view !== 'members'
+      ? `#/${view}?project=${encodeURIComponent(projectId)}`
+      : `#/${view}`;
   if (window.location.hash !== next) {
     window.history.replaceState(null, '', next);
   }
 }
 
 export default function App() {
+  const hostParams = readHostQueryParams();
   const initialRoute = parseHash();
-  const [theme, setTheme] = useState<'dark' | 'light'>(() =>
-    localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark'
-  );
+
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    if (hostParams.themeParam) return hostParams.themeParam;
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'dark' || saved === 'light') return saved;
+    return 'light';
+  });
   const [session, setSession] = useState<AuthSession | null>(null);
   const [booting, setBooting] = useState(true);
   const [projects, setProjects] = useState<GeoProject[]>([]);
-  const [activeProjectId, setActiveProjectId] = useState<string>(initialRoute.projectId);
+  const [activeProjectId, setActiveProjectId] = useState<string>(
+    initialRoute.projectId || hostParams.projectIdParam
+  );
   const [view, setView] = useState<ShellView>(initialRoute.view);
   const [toast, setToast] = useState('');
 
@@ -92,11 +132,33 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!getStoredToken()) {
-      setBooting(false);
+    if (getStoredToken()) {
+      loadWorkspace()
+        .catch(() => {
+          setStoredToken(null);
+          setSession(null);
+        })
+        .finally(() => setBooting(false));
       return;
     }
-    loadWorkspace()
+
+    // Only auto-enter fictional showcase when backend explicitly runs in APP_ENV=share_preview.
+    api
+      .health()
+      .then(async (h) => {
+        if (!h.share_preview) return;
+        const guest = await api.shareGuestLogin();
+        setStoredToken(guest.access_token);
+        const [me, list] = await Promise.all([api.me(), api.listProjects()]);
+        setSession(me);
+        setProjects(list);
+        const firstId = list[0]?.id || '';
+        setActiveProjectId((prev) => (prev && list.some((p) => p.id === prev) ? prev : firstId));
+        if (firstId && window.location.hash === '') {
+          setView('overview');
+          writeHash('overview', firstId);
+        }
+      })
       .catch(() => {
         setStoredToken(null);
         setSession(null);
@@ -106,7 +168,11 @@ export default function App() {
 
   const handleLoginSuccess = (nextSession: AuthSession) => {
     setSession(nextSession);
-    void loadWorkspace();
+    void loadWorkspace().then(() => {
+      if (!initialRoute.hasExplicitView) {
+        setView('overview');
+      }
+    });
   };
 
   const handleLogout = () => {
@@ -120,7 +186,7 @@ export default function App() {
   if (booting) {
     return (
       <div className="login-shell">
-        <div className="muted">正在加载智媒 GEO 企业工作台...</div>
+        <div className="muted">正在加载智媒 GEO 医美企业工作台...</div>
       </div>
     );
   }
@@ -134,23 +200,62 @@ export default function App() {
     session.user.role === 'org_admin' || session.user.role === 'operator';
 
   const renderContent = () => {
-    if (view === 'members') {
-      return <OrgMembersPage onMembersChanged={() => void loadWorkspace()} />;
-    }
-    if (view === 'projects' || !activeProject) {
+    if (view === 'projects' || view === 'members' || !activeProject) {
+      const adminTab: 'projects' | 'members' =
+        view === 'members' && session.user.role === 'org_admin' ? 'members' : 'projects';
       return (
-        <ProjectsPage
-          projects={projects}
-          canCreate={canCreateProject}
-          onOpenProject={(projectId) => navigate('overview', projectId)}
-          onCreated={(created) => {
-            setProjects((prev) => [created, ...prev]);
-            navigate('overview', created.id);
-          }}
-          onUpdated={(updated) => {
-            setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-          }}
-        />
+        <>
+          <section className="card">
+            <div className="section-head" style={{ marginBottom: session.user.role === 'org_admin' ? 14 : 0 }}>
+              <div>
+                <h2>院区与企业席位管理</h2>
+                <p className="muted" style={{ margin: '6px 0 0' }}>
+                  统一管理集团旗下各城市院区 GEO 项目、品牌词/医生/竞品词典及企业成员席位权限。
+                </p>
+              </div>
+              <span className="badge">
+                已用席位 {session.organization.active_seats} / {session.organization.max_seats}
+              </span>
+            </div>
+            {session.user.role === 'org_admin' && (
+              <SubTabBar<'projects' | 'members'>
+                active={adminTab}
+                onChange={(next) => navigate(next)}
+                items={[
+                  {
+                    id: 'projects',
+                    label: '集团院区项目',
+                    count: projects.length,
+                    icon: <Building2 size={14} />,
+                  },
+                  {
+                    id: 'members',
+                    label: '企业成员与席位',
+                    count: `${session.organization.active_seats}/${session.organization.max_seats}`,
+                    icon: <Users size={14} />,
+                  },
+                ]}
+              />
+            )}
+          </section>
+
+          {adminTab === 'members' ? (
+            <OrgMembersPage onMembersChanged={() => void loadWorkspace()} />
+          ) : (
+            <ProjectsPage
+              projects={projects}
+              canCreate={canCreateProject}
+              onOpenProject={(projectId) => navigate('overview', projectId)}
+              onCreated={(created) => {
+                setProjects((prev) => [created, ...prev]);
+                navigate('overview', created.id);
+              }}
+              onUpdated={(updated) => {
+                setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+              }}
+            />
+          )}
+        </>
       );
     }
     if (view === 'overview') {
@@ -159,10 +264,17 @@ export default function App() {
     if (view === 'knowledge') {
       return <KnowledgePage project={activeProject} userRole={session.user.role} />;
     }
-    if (view === 'monitor') {
+    if (view === 'monitor' || view === 'monitor_evidence' || view === 'monitor_schedules') {
+      const monitorSection =
+        view === 'monitor_evidence'
+          ? 'evidence'
+          : view === 'monitor_schedules'
+            ? 'schedules'
+            : 'questions';
       return (
         <MonitorPage
           project={activeProject}
+          section={monitorSection}
           onNavigate={navigate}
           onQuotaChanged={() => void loadWorkspace()}
         />
@@ -171,8 +283,15 @@ export default function App() {
     if (view === 'optimize') {
       return <OptimizePage project={activeProject} onNavigate={navigate} />;
     }
-    if (view === 'content') {
-      return <ContentPage project={activeProject} userRole={session.user.role} />;
+    if (view === 'content_studio' || view === 'content') {
+      return (
+        <ContentPage
+          project={activeProject}
+          userRole={session.user.role}
+          section={view === 'content_studio' ? 'studio' : 'review'}
+          onNavigate={navigate}
+        />
+      );
     }
     return <ReportsPage project={activeProject} />;
   };
@@ -185,6 +304,7 @@ export default function App() {
         activeProject={activeProject}
         view={view}
         theme={theme}
+        returnUrl={hostParams.returnUrlParam}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onSelectProject={(projectId) => {
           const nextView = view === 'projects' || view === 'members' ? 'overview' : view;

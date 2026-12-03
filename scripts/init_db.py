@@ -49,7 +49,7 @@ def seed_fictional_demo() -> None:
         admin = User(
             email="admin@demo-clinic.local",
             full_name="集团管理员（演示）",
-            password_hash=hash_password("Demo@2026"),
+            password_hash=hash_password("123456"),
             is_active=True,
         )
         session.add_all([org, admin])
@@ -82,7 +82,7 @@ def seed_fictional_demo() -> None:
             ]
         )
         session.commit()
-        print("已初始化虚构演示集团：星悦医疗美容集团（演示账号 admin@demo-clinic.local / Demo@2026）。")
+        print("已初始化虚构演示集团：星悦医疗美容集团（演示账号 admin@demo-clinic.local / 123456）。")
     finally:
         session.close()
 
