@@ -54,7 +54,7 @@ export const sidebarGroups: SidebarGroup[] = [
     id: 'ground_truth',
     label: '权威事实底座',
     items: [
-      { id: 'knowledge', label: '权威事实库', ownerLine: 'B 线', icon: Database, requiresProject: true },
+      { id: 'knowledge', label: '权威事实库', ownerLine: 'A 线', icon: Database, requiresProject: true },
     ],
   },
   {
@@ -70,8 +70,8 @@ export const sidebarGroups: SidebarGroup[] = [
     id: 'report_admin',
     label: '复盘与管理',
     items: [
-      { id: 'reports', label: '效果报告与对比', ownerLine: 'A 线', icon: BarChart3, requiresProject: true },
-      { id: 'projects', label: '院区与席位管理', ownerLine: '公共', icon: Building2, requiresProject: false },
+      { id: 'reports', label: '效果报告与对比', ownerLine: 'B 线', icon: BarChart3, requiresProject: true },
+      { id: 'projects', label: '院区与席位管理', ownerLine: 'B 线', icon: Building2, requiresProject: false },
     ],
   },
 ];

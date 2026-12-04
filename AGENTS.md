@@ -31,13 +31,17 @@
 
 为确保两位开发者（及 Antigravity / Codex 并行工作）零文件冲突，除公共区外，严禁越界修改对方独占目录：
 
-| 归属 | 独占后端目录 | 独占前端目录 | 核心职责 |
-|---|---|---|---|
-| **A 线**<br>监测、意图、诊断与报告 | `backend/app/infra/probes/`<br>`backend/app/modules/geo_projects/`<br>`backend/app/modules/geo_monitor/`<br>`backend/app/modules/geo_reports/` | `frontend/src/features/geo/projects/`<br>`frontend/src/features/geo/monitor/`<br>`frontend/src/features/geo/reports/` | 项目/院区/竞品配置、问题库与 Intent 扩题、双轨探针、诊断与信源地图、体检报告与集团看板 |
-| **B 线**<br>权限、事实库、合规与内容 | `backend/app/domain_packs/`<br>`backend/app/infra/model_gateway/`<br>`backend/app/infra/guardrails/`<br>`backend/app/modules/auth/`<br>`backend/app/modules/knowledge/`<br>`backend/app/modules/geo_workflow/` | `frontend/src/features/auth/`<br>`frontend/src/features/geo/knowledge/`<br>`frontend/src/features/geo/workflow/`<br>`frontend/src/features/geo/content/` | 集团账号/角色/离职停用/额度、医美权威事实库与脱敏、行业规则包、模型网关、医美合规护栏、五步优化与审校台 |
-| **公共区**<br>修改前须先同步 | `backend/app/main.py`<br>`backend/app/core/`<br>`backend/migrations/` | `frontend/src/App.tsx`<br>`frontend/src/app/`<br>`frontend/src/api/`<br>`frontend/src/shared/` | 应用装配、数据库基类与迁移、主题与 6 Tab 导航外壳、统一 API 客户端 |
+| 归属 | 负责侧边栏大组 | 独占后端目录 | 独占前端目录 / 文件 | 核心职责 |
+|---|---|---|---|---|
+| **A 线**<br>监测与洞察 + 权威事实底座 | **1. 监测与洞察**<br>（品牌可见度总览、问题库与得分、回答与信源记录、定时巡检计划）<br>**2. 权威事实底座**<br>（权威事实库） | `backend/app/infra/probes/`<br>`backend/app/modules/geo_monitor/`<br>`backend/app/modules/knowledge/`<br>（`geo_projects/` 中仅总览聚合逻辑，改前须与 B 线同步） | `frontend/src/features/geo/monitor/`<br>`frontend/src/features/geo/knowledge/`<br>`frontend/src/features/geo/projects/ProjectOverviewPage.tsx`<br>`frontend/src/features/geo/projects/BrandVisibilityTrendCard.tsx`<br>`frontend/src/features/geo/projects/CompetitionLandscapeCard.tsx` | 品牌可见度总览、问题库与 CSV/XLSX 导入、多平台双轨探针、推荐位次与误述解析、定时巡检计划、医美权威事实库与版本/到期治理 |
+| **B 线**<br>智能优化与创作 + 复盘与管理 | **3. 智能优化与创作**<br>（诊断与优化、AI 合规创作台、内容审校与发布）<br>**4. 复盘与管理**<br>（效果报告与对比、院区与席位管理） | `backend/app/domain_packs/`<br>`backend/app/infra/model_gateway/`<br>`backend/app/infra/guardrails/`<br>`backend/app/modules/auth/`<br>`backend/app/modules/geo_workflow/`<br>`backend/app/modules/geo_reports/`<br>`backend/app/modules/geo_projects/`（项目 CRUD；总览聚合与 A 线同步） | `frontend/src/features/auth/`<br>`frontend/src/features/geo/workflow/`<br>`frontend/src/features/geo/content/`<br>`frontend/src/features/geo/reports/`<br>`frontend/src/features/geo/projects/ProjectsPage.tsx` | 诊断优化五步流程、模型网关与合规护栏、AI 合规创作台、内容审校与发布排期、效果报告与多院区对比、院区项目与企业账号席位管理 |
+| **公共区**<br>修改前须先同步 | 外壳、路由、库表底座 | `backend/app/main.py`<br>`backend/app/core/`<br>`backend/migrations/` | `frontend/src/App.tsx`<br>`frontend/src/app/`<br>`frontend/src/api/`<br>`frontend/src/shared/` | 应用装配、数据库基类与 Alembic 迁移、主题与方案 B 侧栏外壳、统一 API 客户端 |
 
-> **协作规则**：每人从 `main` 切功能分支（如 `feat/a-monitor-probe`、`feat/b-kb-guardrails`），每 1～2 天小步合并。严禁将 `.env`、本地数据库文件、`.zip` 压缩包或大日志文件提交进 Git。
+> **协作规则**：
+> 1. 每人从 `main` 切功能分支（如 `feat/a-monitor-schedule`、`feat/b-publish-report`），每 1～2 天小步合并，合并前先 `git pull --rebase origin main`。
+> 2. **跨组表契约只增不改名**：A 线不得删除/重命名 `geo_monitor_batches`、`geo_observations`、`kb_sources`、`kb_source_versions` 已有字段；B 线不得破坏 `infra/guardrails/`、`domain_packs/` 与 `auth` 对 A 线的接口约定。
+> 3. **禁止同时产生 Alembic 迁移分叉**：新增数据库表前先在群里同步，谁先合进 `main` 后，另一方拉取最新代码再生成迁移脚本。
+> 4. 严禁将 `.env`、本地数据库文件、`.zip` 压缩包或大日志文件提交进 Git。
 
 ---
 

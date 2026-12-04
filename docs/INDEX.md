@@ -1,6 +1,6 @@
 # 项目索引（第一入口）
 
-最后核对：2026-12-01（Sprint 0 公共地基）。
+最后核对：2026-12-04（双人新分工对齐：A 线监测与洞察 + 权威事实底座，B 线智能优化与创作 + 复盘与管理）。
 
 ## 最短阅读路线
 
@@ -12,16 +12,17 @@
 
 | 任务关键词 | 功能 ID | 归属线 | 最小入口（相对仓库根目录） |
 |---|---|---|---|
-| 导航壳、6 Tab、深浅主题、智媒插槽 | `SHELL` | 公共 | `frontend/src/app/AppShell.tsx`、`frontend/src/app/navigation.ts`、`frontend/src/app/theme.css` |
+| 导航壳、方案 B 侧栏、深浅主题、智媒回跳 | `SHELL` | 公共 | `frontend/src/app/AppShell.tsx`、`frontend/src/app/navigation.ts`、`frontend/src/app/theme.css` |
 | 配置、PostgreSQL、Alembic 迁移、审计 | `CORE` | 公共 | `backend/app/core/config.py`、`backend/app/core/database.py`、`backend/migrations/` |
 | 登录、JWT、集团/院区隔离、成员席位 | `AUTH` | B 线 | `backend/app/modules/auth/router.py`、`frontend/src/features/auth/LoginPage.tsx` |
 | 行业规则包（医美意图/红线/模板） | `DOMAIN` | B 线 | `backend/app/domain_packs/medical_aesthetics.yaml`、`backend/app/domain_packs/loader.py` |
-| 医美集团/院区项目、品牌词典、竞品 | `PROJECT` | A 线 | `backend/app/modules/geo_projects/router.py`、`frontend/src/features/geo/projects/ProjectsPage.tsx` |
-| 医美权威事实库（资质/医生/仪器/广审号） | `KNOWLEDGE` | B 线 | `backend/app/modules/knowledge/router.py`、`frontend/src/features/geo/knowledge/KnowledgePage.tsx` |
-| 问题库、双轨监测、探针适配器、证据 | `MONITOR` | A 线 | `backend/app/modules/geo_monitor/router.py`、`backend/app/infra/probes/`、`frontend/src/features/geo/monitor/MonitorPage.tsx` |
-| 诊断队列、五步优化状态机、内容审校台 | `WORKFLOW` | B 线 | `backend/app/modules/geo_workflow/router.py`、`frontend/src/features/geo/workflow/`、`frontend/src/features/geo/content/` |
+| 品牌可见度总览（趋势图/竞品表/总览聚合） | `OVERVIEW` | A 线 | `frontend/src/features/geo/projects/ProjectOverviewPage.tsx`、`BrandVisibilityTrendCard.tsx`、`CompetitionLandscapeCard.tsx` |
+| 集团院区项目 CRUD（院区与席位管理） | `PROJECT` | B 线 | `backend/app/modules/geo_projects/router.py`、`frontend/src/features/geo/projects/ProjectsPage.tsx` |
+| 医美权威事实库（资质/医生/仪器/广审号） | `KNOWLEDGE` | A 线 | `backend/app/modules/knowledge/router.py`、`frontend/src/features/geo/knowledge/KnowledgePage.tsx` |
+| 问题库、双轨监测、探针、回答信源、定时巡检 | `MONITOR` | A 线 | `backend/app/modules/geo_monitor/router.py`、`backend/app/infra/probes/`、`frontend/src/features/geo/monitor/MonitorPage.tsx` |
+| 诊断优化、AI 合规创作台、内容审校与发布 | `WORKFLOW` | B 线 | `backend/app/modules/geo_workflow/router.py`、`frontend/src/features/geo/workflow/`、`frontend/src/features/geo/content/` |
 | 医美合规护栏、隐私脱敏、模型网关 | `GUARDRAIL` | B 线 | `backend/app/infra/guardrails/`、`backend/app/infra/model_gateway/` |
-| 信源地图、效果报告、PDF/CSV、集团看板 | `REPORT` | A 线 | `backend/app/modules/geo_reports/router.py`、`frontend/src/features/geo/reports/ReportsPage.tsx` |
+| 信源地图、效果报告、多院区对比、导出 | `REPORT` | B 线 | `backend/app/modules/geo_reports/router.py`、`frontend/src/features/geo/reports/ReportsPage.tsx` |
 
 ## 文档分工（唯一事实来源）
 
