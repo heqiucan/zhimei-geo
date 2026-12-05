@@ -275,7 +275,11 @@ class GeoObservation(Base):
     citations: Mapped[list[dict]] = mapped_column(JSONType, nullable=False, default=list)
     mentioned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     cited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    official_cited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    brand_rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
     competitors_found: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    competitor_ranks: Mapped[dict[str, int]] = mapped_column(JSONType, nullable=False, default=dict)
+    matched_fact_ids: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
     sentiment: Mapped[str] = mapped_column(String(24), nullable=False, default="neutral")
     risk_level: Mapped[str] = mapped_column(String(16), nullable=False, default="none")  # none | p1 | p0
     inaccurate_flag: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

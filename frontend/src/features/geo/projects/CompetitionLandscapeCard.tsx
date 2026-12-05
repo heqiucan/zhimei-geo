@@ -85,6 +85,12 @@ export default function CompetitionLandscapeCard({
       return Number(((hits / list.length) * 100).toFixed(1));
     };
 
+    const hasRankData = platformValidObs.some(
+      (o) =>
+        (typeof o.brand_rank === 'number' && o.brand_rank > 0) ||
+        Object.keys(o.competitor_ranks || {}).length > 0
+    );
+
     const entities = [
       { name: project.brand_name, isBrand: true },
       ...Array.from(compNames).map((name) => ({ name, isBrand: false })),
@@ -103,14 +109,32 @@ export default function CompetitionLandscapeCard({
         deltaPp = Number((currPct - prevPct).toFixed(1));
       }
 
+      let firstPickPct: number | null = null;
+      let top3Pct: number | null = null;
+      if (hasRankData) {
+        const rankOf = (o: GeoObservationItem): number | null => {
+          if (entity.isBrand) {
+            return typeof o.brand_rank === 'number' && o.brand_rank > 0 ? o.brand_rank : null;
+          }
+          const compRank = o.competitor_ranks?.[entity.name];
+          return typeof compRank === 'number' && compRank > 0 ? compRank : null;
+        };
+        const firstPickHits = platformValidObs.filter((o) => rankOf(o) === 1).length;
+        const top3Hits = platformValidObs.filter((o) => {
+          const r = rankOf(o);
+          return r !== null && r >= 1 && r <= 3;
+        }).length;
+        firstPickPct = Number(((firstPickHits / totalValid) * 100).toFixed(1));
+        top3Pct = Number(((top3Hits / totalValid) * 100).toFixed(1));
+      }
+
       return {
         name: entity.name,
         isBrand: entity.isBrand,
         visibilityPct,
         deltaPp,
-        // Rank-position fields (首推占比 / 前 3 占比) stay honest null until probe parser records rank index
-        firstPickPct: null,
-        top3Pct: null,
+        firstPickPct,
+        top3Pct,
         hitCount,
       };
     });
@@ -252,10 +276,22 @@ export default function CompetitionLandscapeCard({
                             : `${row.deltaPp > 0 ? '+' : ''}${row.deltaPp}pp`}
                         </span>
                       </td>
-                      <td className="ga-col-num" style={{ color: 'var(--ga-muted)' }}>
+                      <td
+                        className="ga-col-num"
+                        style={{
+                          color: row.firstPickPct === null ? 'var(--ga-muted)' : 'var(--ga-text)',
+                          fontWeight: row.firstPickPct !== null && row.firstPickPct > 0 ? 600 : 400,
+                        }}
+                      >
                         {row.firstPickPct === null ? '—' : `${row.firstPickPct}%`}
                       </td>
-                      <td className="ga-col-num" style={{ color: 'var(--ga-muted)' }}>
+                      <td
+                        className="ga-col-num"
+                        style={{
+                          color: row.top3Pct === null ? 'var(--ga-muted)' : 'var(--ga-text)',
+                          fontWeight: row.top3Pct !== null && row.top3Pct > 0 ? 600 : 400,
+                        }}
+                      >
                         {row.top3Pct === null ? '—' : `${row.top3Pct}%`}
                       </td>
                       <td className="ga-col-num">
@@ -281,9 +317,11 @@ export default function CompetitionLandscapeCard({
               当前统计口径：{selectedPlatform} · 共 {platformValidObs.length} 条有效样本（{orderedBatchIds.ids.length} 个批次）
             </span>
             <span>
-              {orderedBatchIds.ids.length < 2
-                ? '样本不足：较上期（pp）需至少 2 个有效批次；首推 / 前 3 占比待接入位次解析后展示'
-                : '首推 / 前 3 占比待监测引擎接入推荐位次解析后展示，不虚构估值'}
+              {rows.some((r) => r.firstPickPct !== null)
+                ? orderedBatchIds.ids.length < 2
+                  ? '首推 / 前 3 占比已按回答真实推荐位次计算；较上期（pp）需至少 2 个有效批次'
+                  : '首推 / 前 3 占比基于回答编号列表与出场顺位真实解析（负面否定语境不计入推荐位次）'
+                : '当前历史样本未含位次字段（仅显示 — 不虚构）；发起新监测或导入新回答后自动计算首推 / 前 3 占比'}
             </span>
           </div>
         </>

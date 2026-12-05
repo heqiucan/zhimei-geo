@@ -25,6 +25,46 @@ GEO_PROBE_SYSTEM_PROMPT = (
 )
 
 
+def _extract_provider_citations(payload: dict) -> list[dict]:
+    """Extract normalized citation dicts from Zhipu, Volcengine Ark (Doubao), and Moonshot (Kimi)."""
+    seen: set[str] = set()
+    citations: list[dict] = []
+
+    def _add(url: str, title: str = "") -> None:
+        cleaned = (url or "").strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            citations.append({"url": cleaned, "title": (title or "").strip()})
+
+    # 1. Zhipu top-level web_search array
+    for ref in payload.get("web_search") or []:
+        if isinstance(ref, dict) and ref.get("link"):
+            _add(str(ref["link"]), str(ref.get("title") or ""))
+
+    # 2. Volcengine Ark / Moonshot / OpenAI-compatible references or search_results arrays
+    for key in ("references", "search_results", "citations"):
+        for ref in payload.get(key) or []:
+            if isinstance(ref, str):
+                _add(ref)
+            elif isinstance(ref, dict):
+                url = ref.get("url") or ref.get("link") or ref.get("site_url") or ""
+                if url:
+                    _add(str(url), str(ref.get("title") or ref.get("name") or ""))
+
+    # 3. Choice message annotations (OpenAI / Ark / Kimi url_citation shape)
+    choices = payload.get("choices") or []
+    if choices and isinstance(choices[0], dict):
+        msg = choices[0].get("message") or {}
+        for ann in msg.get("annotations") or []:
+            if not isinstance(ann, dict):
+                continue
+            url_cit = ann.get("url_citation") if isinstance(ann.get("url_citation"), dict) else ann
+            if isinstance(url_cit, dict) and url_cit.get("url"):
+                _add(str(url_cit["url"]), str(url_cit.get("title") or ""))
+
+    return citations
+
+
 def _openai_compatible_probe(
     *,
     platform_id: str,
@@ -35,6 +75,7 @@ def _openai_compatible_probe(
     city: str,
     extra_body: dict | None = None,
     web_search_enabled: bool = False,
+    support_builtin_tool_loop: bool = False,
 ) -> ProbeResult:
     label = PLATFORM_LABELS.get(platform_id, platform_id)
     if not api_key:
@@ -49,64 +90,112 @@ def _openai_compatible_probe(
         )
 
     user_prompt = f"（所在城市参考：{city}）{question_text}" if city and city not in question_text else question_text
-    body: dict = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": GEO_PROBE_SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-        "temperature": 0.2,
-    }
-    if extra_body:
-        body.update(extra_body)
+    messages: list[dict] = [
+        {"role": "system", "content": GEO_PROBE_SYSTEM_PROMPT},
+        {"role": "user", "content": user_prompt},
+    ]
+
+    endpoint = f"{base_url.rstrip('/')}/chat/completions"
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    collected_citations: list[dict] = []
+    seen_citation_urls: set[str] = set()
+    max_rounds = 3 if support_builtin_tool_loop else 1
+    last_payload: dict = {}
 
     try:
-        resp = httpx.post(
-            f"{base_url.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json=body,
-            timeout=45.0,
-        )
-        if resp.status_code >= 400:
+        for _round in range(max_rounds):
+            body: dict = {
+                "model": model,
+                "messages": messages,
+                "temperature": 0.2,
+            }
+            if extra_body:
+                body.update(extra_body)
+
+            resp = httpx.post(endpoint, headers=headers, json=body, timeout=45.0)
+            if resp.status_code >= 400:
+                return ProbeResult(
+                    platform=label,
+                    capture_mode="api_auto",
+                    status="failed",
+                    model_version=model,
+                    web_search_enabled=web_search_enabled,
+                    error_code=f"HTTP_{resp.status_code}",
+                    answer_text=f"{label} 接口返回错误（HTTP {resp.status_code}）。",
+                    raw_payload={"status_code": resp.status_code, "body": resp.text[:500]},
+                )
+
+            payload = resp.json()
+            last_payload = payload
+            for cit in _extract_provider_citations(payload):
+                if cit["url"] not in seen_citation_urls:
+                    seen_citation_urls.add(cit["url"])
+                    collected_citations.append(cit)
+
+            choices = payload.get("choices") or []
+            choice0 = choices[0] if choices and isinstance(choices[0], dict) else {}
+            message = choice0.get("message") or {}
+            finish_reason = str(choice0.get("finish_reason") or "")
+            tool_calls = message.get("tool_calls") or []
+
+            # Moonshot Kimi $web_search builtin_function two-round tool loop
+            if support_builtin_tool_loop and finish_reason == "tool_calls" and tool_calls:
+                messages.append(message)
+                for tc in tool_calls:
+                    if not isinstance(tc, dict):
+                        continue
+                    fn = tc.get("function") or {}
+                    tc_name = str(fn.get("name") or "$web_search")
+                    tc_args = fn.get("arguments")
+                    if not isinstance(tc_args, str):
+                        tc_args = "{}"
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": str(tc.get("id") or ""),
+                            "name": tc_name,
+                            "content": tc_args,
+                        }
+                    )
+                continue
+
+            content = (message.get("content") or "").strip()
+            if not content:
+                return ProbeResult(
+                    platform=label,
+                    capture_mode="api_auto",
+                    status="failed",
+                    model_version=str(payload.get("model") or model),
+                    web_search_enabled=web_search_enabled,
+                    error_code="EMPTY_RESPONSE",
+                    answer_text=f"{label} 返回空内容。",
+                    raw_payload=payload,
+                )
+
             return ProbeResult(
                 platform=label,
                 capture_mode="api_auto",
-                status="failed",
-                model_version=model,
-                web_search_enabled=web_search_enabled,
-                error_code=f"HTTP_{resp.status_code}",
-                answer_text=f"{label} 接口返回错误（HTTP {resp.status_code}）。",
-                raw_payload={"status_code": resp.status_code, "body": resp.text[:500]},
-            )
-        payload = resp.json()
-        choices = payload.get("choices") or []
-        content = ((choices[0].get("message") or {}).get("content") or "").strip() if choices else ""
-        if not content:
-            return ProbeResult(
-                platform=label,
-                capture_mode="api_auto",
-                status="failed",
+                status="ok",
                 model_version=str(payload.get("model") or model),
                 web_search_enabled=web_search_enabled,
-                error_code="EMPTY_RESPONSE",
-                answer_text=f"{label} 返回空内容。",
-                raw_payload=payload,
+                answer_text=content,
+                citations=collected_citations,
+                raw_payload={
+                    "id": payload.get("id"),
+                    "model": payload.get("model"),
+                    "usage": payload.get("usage"),
+                },
             )
-
-        citations: list[dict] = []
-        for ref in payload.get("web_search") or []:
-            if isinstance(ref, dict) and ref.get("link"):
-                citations.append({"url": str(ref["link"]), "title": str(ref.get("title") or "")})
 
         return ProbeResult(
             platform=label,
             capture_mode="api_auto",
-            status="ok",
-            model_version=str(payload.get("model") or model),
+            status="failed",
+            model_version=str(last_payload.get("model") or model),
             web_search_enabled=web_search_enabled,
-            answer_text=content,
-            citations=citations,
-            raw_payload={"id": payload.get("id"), "model": payload.get("model"), "usage": payload.get("usage")},
+            error_code="TOOL_LOOP_EXCEEDED",
+            answer_text=f"{label} 联网工具调用轮次超限，未返回最终回答。",
+            raw_payload={"id": last_payload.get("id")},
         )
     except httpx.TimeoutException:
         return ProbeResult(
@@ -155,24 +244,36 @@ def run_platform_probe(*, platform_id: str, question_text: str, city: str = "") 
             web_search_enabled=True,
         )
     if pid in ("doubao", "豆包"):
+        doubao_model = (settings.doubao_model or "").strip() or "doubao-1-5-pro-32k-250115"
+        doubao_ws = bool(settings.doubao_web_search_enabled)
         return _openai_compatible_probe(
             platform_id="doubao",
             api_key=settings.doubao_api_key,
             base_url=settings.doubao_base_url,
-            model="doubao-1-5-pro-32k-250115",
+            model=doubao_model,
             question_text=question_text,
             city=city,
-            web_search_enabled=False,
+            extra_body={"web_search_options": {}} if doubao_ws else None,
+            web_search_enabled=doubao_ws,
         )
     if pid in ("kimi", "moonshot"):
+        kimi_model = (settings.kimi_model or "").strip() or "moonshot-v1-8k"
+        kimi_ws = bool(settings.kimi_web_search_enabled)
+        kimi_extra = (
+            {"tools": [{"type": "builtin_function", "function": {"name": "$web_search"}}]}
+            if kimi_ws
+            else None
+        )
         return _openai_compatible_probe(
             platform_id="kimi",
             api_key=settings.kimi_api_key,
             base_url=settings.kimi_base_url,
-            model="moonshot-v1-8k",
+            model=kimi_model,
             question_text=question_text,
             city=city,
-            web_search_enabled=False,
+            extra_body=kimi_extra,
+            web_search_enabled=kimi_ws,
+            support_builtin_tool_loop=kimi_ws,
         )
     return ProbeResult(
         platform=platform_id,
@@ -186,8 +287,32 @@ def run_platform_probe(*, platform_id: str, question_text: str, city: str = "") 
 def available_probe_platforms() -> list[dict]:
     settings = get_settings()
     return [
-        {"id": "zhipu", "label": "智谱清言", "configured": bool(settings.zhipu_api_key), "web_search": True},
-        {"id": "deepseek", "label": "DeepSeek", "configured": bool(settings.deepseek_api_key), "web_search": False},
-        {"id": "doubao", "label": "豆包", "configured": bool(settings.doubao_api_key), "web_search": False},
-        {"id": "kimi", "label": "Kimi", "configured": bool(settings.kimi_api_key), "web_search": False},
+        {
+            "id": "zhipu",
+            "label": "智谱清言",
+            "configured": bool(settings.zhipu_api_key),
+            "web_search": True,
+            "model": "glm-4-flash-250414",
+        },
+        {
+            "id": "deepseek",
+            "label": "DeepSeek",
+            "configured": bool(settings.deepseek_api_key),
+            "web_search": False,
+            "model": "deepseek-chat",
+        },
+        {
+            "id": "doubao",
+            "label": "豆包",
+            "configured": bool(settings.doubao_api_key),
+            "web_search": bool(settings.doubao_web_search_enabled),
+            "model": (settings.doubao_model or "").strip() or "doubao-1-5-pro-32k-250115",
+        },
+        {
+            "id": "kimi",
+            "label": "Kimi",
+            "configured": bool(settings.kimi_api_key),
+            "web_search": bool(settings.kimi_web_search_enabled),
+            "model": (settings.kimi_model or "").strip() or "moonshot-v1-8k",
+        },
     ]

@@ -123,6 +123,30 @@ export default function ProjectOverviewPage({
     effectiveSamples > 0
       ? Number(((scopedValidObs.filter((o) => o.cited).length / effectiveSamples) * 100).toFixed(1))
       : null;
+  const officialCiteRate =
+    effectiveSamples > 0
+      ? Number(
+          (
+            (scopedValidObs.filter(
+              (o) => Boolean(o.official_cited) || o.citations.some((c) => c.is_official)
+            ).length /
+              effectiveSamples) *
+            100
+          ).toFixed(1)
+        )
+      : null;
+  const thirdPartyCiteRate =
+    effectiveSamples > 0
+      ? Number(
+          (
+            (scopedValidObs.filter(
+              (o) => Boolean(o.third_party_cited) || o.citations.some((c) => !c.is_official)
+            ).length /
+              effectiveSamples) *
+            100
+          ).toFixed(1)
+        )
+      : null;
 
   const p0Count = scopedValidObs.filter((o) => o.risk_level === 'p0').length;
   const approvedFacts = kb?.counts.approved || 0;
@@ -429,7 +453,7 @@ export default function ProjectOverviewPage({
               <small>
                 {effectiveSamples === 0
                   ? '待首次采样'
-                  : `命中 ${report?.citation_map.length || 0} 类外部/官网信源`}
+                  : `官网直引 ${officialCiteRate ?? 0}% · 第三方 ${thirdPartyCiteRate ?? 0}%`}
                 <ArrowRight size={12} />
               </small>
             </button>

@@ -20,6 +20,7 @@ from backend.app.core.security import CurrentUser
 from backend.app.infra.probes.parser import analyze_answer
 from backend.app.infra.probes.providers import available_probe_platforms, run_platform_probe
 from backend.app.modules.geo_monitor.alerts import mask_webhook_url, validate_webhook_url
+from backend.app.modules.geo_monitor.fact_check import build_fast_fact_reviewer, load_approved_project_facts
 from backend.app.modules.geo_monitor.importer import parse_and_classify_import
 from backend.app.modules.geo_monitor.scheduler import (
     compute_next_run_at,
@@ -30,6 +31,7 @@ from backend.app.modules.geo_monitor.scheduler import (
 )
 from backend.app.modules.geo_monitor.schemas import (
     BatchItem,
+    BatchRetryResponse,
     FanoutPreviewRequest,
     ManualObservationCreateRequest,
     ObservationItem,
@@ -221,6 +223,15 @@ def _serialize_schedule(
 
 def _serialize_obs(obs: GeoObservation, q_map: dict[str, GeoQuestion]) -> ObservationItem:
     q = q_map.get(obs.question_id)
+    citations = obs.citations or []
+    official_cited = bool(obs.official_cited) or any(
+        isinstance(c, dict) and bool(c.get("is_official")) for c in citations
+    )
+    third_party_cited = any(
+        isinstance(c, dict) and not bool(c.get("is_official")) for c in citations
+    )
+    raw = obs.raw_payload or {}
+    fact_check = raw.get("fact_check") if isinstance(raw, dict) and isinstance(raw.get("fact_check"), dict) else {}
     return ObservationItem(
         id=obs.id,
         batch_id=obs.batch_id,
@@ -235,10 +246,16 @@ def _serialize_obs(obs: GeoObservation, q_map: dict[str, GeoQuestion]) -> Observ
         status=obs.status,
         error_code=obs.error_code,
         answer_text=obs.answer_text,
-        citations=obs.citations or [],
+        citations=citations,
         mentioned=obs.mentioned,
         cited=obs.cited,
+        official_cited=official_cited,
+        third_party_cited=third_party_cited,
+        brand_rank=obs.brand_rank,
         competitors_found=obs.competitors_found or [],
+        competitor_ranks=obs.competitor_ranks or {},
+        matched_fact_ids=obs.matched_fact_ids or [],
+        fact_check=fact_check,
         sentiment=obs.sentiment,
         risk_level=obs.risk_level,
         inaccurate_flag=obs.inaccurate_flag,
@@ -996,6 +1013,7 @@ def list_observations(
     capture_mode: str | None = None,
     risk_level: str | None = None,
     status_filter: str | None = None,
+    mentioned: bool | None = None,
 ) -> list[ObservationItem]:
     project = _get_project(db, current, project_id)
     questions = db.scalars(
@@ -1023,9 +1041,123 @@ def list_observations(
         stmt = stmt.where(GeoObservation.risk_level == risk_level)
     if status_filter:
         stmt = stmt.where(GeoObservation.status == status_filter)
+    if mentioned is not None:
+        stmt = stmt.where(GeoObservation.mentioned.is_(mentioned))
 
     rows = db.scalars(stmt).all()
     return [_serialize_obs(obs, q_map) for obs in rows]
+
+
+def enqueue_batch_retry_failed(
+    db: Session, current: CurrentUser, project_id: str, batch_id: str
+) -> BatchRetryResponse:
+    project = _get_project(db, current, project_id)
+    batch = db.scalar(
+        select(GeoMonitorBatch).where(
+            GeoMonitorBatch.id == batch_id,
+            GeoMonitorBatch.org_id == current.org_id,
+            GeoMonitorBatch.project_id == project.id,
+        )
+    )
+    if batch is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到对应监测批次。")
+    if batch.status in ("queued", "running"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该批次正在执行中，请等待完成后再重试失败样本。",
+        )
+
+    all_obs = list(
+        db.scalars(
+            select(GeoObservation)
+            .where(
+                GeoObservation.org_id == current.org_id,
+                GeoObservation.batch_id == batch.id,
+            )
+            .order_by(GeoObservation.created_at.asc())
+        ).all()
+    )
+    ok_pairs: set[tuple[str, str]] = set()
+    for obs in all_obs:
+        if obs.status == "ok":
+            pid = PLATFORM_NAME_TO_ID.get(obs.platform, obs.platform.lower())
+            ok_pairs.add((obs.question_id, pid))
+
+    q_ids = list({obs.question_id for obs in all_obs if obs.status == "failed"})
+    q_map: dict[str, GeoQuestion] = {}
+    if q_ids:
+        for q in db.scalars(
+            select(GeoQuestion).where(
+                GeoQuestion.org_id == current.org_id,
+                GeoQuestion.project_id == project.id,
+                GeoQuestion.id.in_(q_ids),
+            )
+        ).all():
+            q_map[q.id] = q
+
+    seen_retry_pairs: set[tuple[str, str]] = set()
+    retry_jobs: list[dict[str, str]] = []
+    for obs in all_obs:
+        if obs.status != "failed":
+            continue
+        pid = PLATFORM_NAME_TO_ID.get(obs.platform, obs.platform.lower())
+        pair = (obs.question_id, pid)
+        if pair in ok_pairs or pair in seen_retry_pairs:
+            continue
+        q = q_map.get(obs.question_id)
+        if q is None:
+            continue
+        seen_retry_pairs.add(pair)
+        retry_jobs.append(
+            {
+                "question_id": q.id,
+                "question_text": q.text,
+                "city": q.city or project.city or "",
+                "platform_id": pid,
+                "retry_of": obs.id,
+            }
+        )
+
+    if not retry_jobs:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="该批次没有待重试的失败样本（均已成功或无失败记录）。",
+        )
+
+    org = db.get(Organization, current.org_id)
+    assert org is not None
+    if org.monthly_probe_used + len(retry_jobs) > org.monthly_probe_quota:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"本月剩余监测额度不足（重试需 {len(retry_jobs)} 条，"
+                f"剩余 {max(0, org.monthly_probe_quota - org.monthly_probe_used)} 条）。"
+            ),
+        )
+
+    batch.status = "queued"
+    batch.finished_at = None
+    if batch.schedule_id:
+        sched = db.get(GeoMonitorSchedule, batch.schedule_id)
+        if sched and sched.last_batch_id == batch.id:
+            sched.last_status = "queued"
+            sched.last_error = ""
+
+    record_audit(
+        db,
+        org_id=current.org_id,
+        actor_user_id=current.user_id,
+        action="geo_monitor.batch_retry_queued",
+        target_type="geo_monitor_batch",
+        target_id=batch.id,
+        detail={"retry_count": len(retry_jobs)},
+    )
+    db.commit()
+    db.refresh(batch)
+
+    get_monitor_runtime().submit_batch_retry(batch.id, retry_jobs)
+    p0_count = _batch_p0_counts(db, current.org_id, [batch.id]).get(batch.id, 0)
+    return BatchRetryResponse(batch=_serialize_batch(batch, p0_count=p0_count), retry_count=len(retry_jobs))
 
 
 def run_online_batch(
@@ -1065,6 +1197,9 @@ def run_online_batch(
     db.add(batch)
     db.flush()
 
+    approved_facts = load_approved_project_facts(db, org_id=current.org_id, project_id=project.id)
+    fact_reviewer = build_fast_fact_reviewer(db, org_id=current.org_id, project_id=project.id)
+
     valid_count = 0
     failed_count = 0
     created_obs: list[GeoObservation] = []
@@ -1077,19 +1212,30 @@ def run_online_batch(
                     project=project,
                     answer_text=res.answer_text,
                     explicit_citations=[c["url"] for c in res.citations if isinstance(c, dict) and c.get("url")],
+                    approved_facts=approved_facts,
+                    llm_reviewer=fact_reviewer,
                 )
             else:
                 failed_count += 1
                 parsed = {
                     "mentioned": False,
                     "cited": False,
+                    "official_cited": False,
                     "citations": [],
+                    "brand_rank": None,
                     "competitors_found": [],
+                    "competitor_ranks": {},
+                    "matched_fact_ids": [],
                     "sentiment": "neutral",
                     "risk_level": "none",
                     "inaccurate_flag": False,
                     "inaccurate_reason": "",
+                    "fact_check": {},
                 }
+
+            raw_payload = dict(res.raw_payload or {})
+            if parsed.get("fact_check"):
+                raw_payload["fact_check"] = parsed["fact_check"]
 
             obs = GeoObservation(
                 org_id=current.org_id,
@@ -1105,12 +1251,16 @@ def run_online_batch(
                 citations=parsed["citations"],
                 mentioned=parsed["mentioned"],
                 cited=parsed["cited"],
+                official_cited=parsed["official_cited"],
+                brand_rank=parsed["brand_rank"],
                 competitors_found=parsed["competitors_found"],
+                competitor_ranks=parsed["competitor_ranks"],
+                matched_fact_ids=parsed["matched_fact_ids"],
                 sentiment=parsed["sentiment"],
                 risk_level=parsed["risk_level"],
                 inaccurate_flag=parsed["inaccurate_flag"],
                 inaccurate_reason=parsed["inaccurate_reason"],
-                raw_payload=res.raw_payload,
+                raw_payload=raw_payload,
             )
             db.add(obs)
             created_obs.append(obs)
@@ -1170,10 +1320,14 @@ def import_manual_observation(
     db.add(batch)
     db.flush()
 
+    approved_facts = load_approved_project_facts(db, org_id=current.org_id, project_id=project.id)
+    fact_reviewer = build_fast_fact_reviewer(db, org_id=current.org_id, project_id=project.id)
     parsed = analyze_answer(
         project=project,
         answer_text=payload.answer_text.strip(),
         explicit_citations=payload.citation_urls,
+        approved_facts=approved_facts,
+        llm_reviewer=fact_reviewer,
     )
     obs = GeoObservation(
         org_id=current.org_id,
@@ -1189,12 +1343,16 @@ def import_manual_observation(
         citations=parsed["citations"],
         mentioned=parsed["mentioned"],
         cited=parsed["cited"],
+        official_cited=parsed["official_cited"],
+        brand_rank=parsed["brand_rank"],
         competitors_found=parsed["competitors_found"],
+        competitor_ranks=parsed["competitor_ranks"],
+        matched_fact_ids=parsed["matched_fact_ids"],
         sentiment=parsed["sentiment"],
         risk_level=parsed["risk_level"],
         inaccurate_flag=parsed["inaccurate_flag"],
         inaccurate_reason=parsed["inaccurate_reason"],
-        raw_payload={"source": "manual_app_import"},
+        raw_payload={"source": "manual_app_import", "fact_check": parsed.get("fact_check", {})},
     )
     db.add(obs)
     db.flush()
@@ -1239,24 +1397,37 @@ def retry_failed_observation(
     platform_id = PLATFORM_NAME_TO_ID.get(old_obs.platform, old_obs.platform.lower())
     res = run_platform_probe(platform_id=platform_id, question_text=q.text, city=q.city or project.city)
     if res.status == "ok":
+        approved_facts = load_approved_project_facts(db, org_id=current.org_id, project_id=project.id)
+        fact_reviewer = build_fast_fact_reviewer(db, org_id=current.org_id, project_id=project.id)
         parsed = analyze_answer(
             project=project,
             answer_text=res.answer_text,
             explicit_citations=[c["url"] for c in res.citations if isinstance(c, dict) and c.get("url")],
+            approved_facts=approved_facts,
+            llm_reviewer=fact_reviewer,
         )
     else:
         parsed = {
             "mentioned": False,
             "cited": False,
+            "official_cited": False,
             "citations": [],
+            "brand_rank": None,
             "competitors_found": [],
+            "competitor_ranks": {},
+            "matched_fact_ids": [],
             "sentiment": "neutral",
             "risk_level": "none",
             "inaccurate_flag": False,
             "inaccurate_reason": "",
+            "fact_check": {},
         }
 
     # Append-only: never overwrite the original failed observation row
+    retry_raw = {"retry_of": old_obs.id, **(res.raw_payload or {})}
+    if parsed.get("fact_check"):
+        retry_raw["fact_check"] = parsed["fact_check"]
+
     new_obs = GeoObservation(
         org_id=current.org_id,
         batch_id=old_obs.batch_id,
@@ -1271,12 +1442,16 @@ def retry_failed_observation(
         citations=parsed["citations"],
         mentioned=parsed["mentioned"],
         cited=parsed["cited"],
+        official_cited=parsed["official_cited"],
+        brand_rank=parsed["brand_rank"],
         competitors_found=parsed["competitors_found"],
+        competitor_ranks=parsed["competitor_ranks"],
+        matched_fact_ids=parsed["matched_fact_ids"],
         sentiment=parsed["sentiment"],
         risk_level=parsed["risk_level"],
         inaccurate_flag=parsed["inaccurate_flag"],
         inaccurate_reason=parsed["inaccurate_reason"],
-        raw_payload={"retry_of": old_obs.id, **res.raw_payload},
+        raw_payload=retry_raw,
     )
     db.add(new_obs)
     batch = db.get(GeoMonitorBatch, old_obs.batch_id)

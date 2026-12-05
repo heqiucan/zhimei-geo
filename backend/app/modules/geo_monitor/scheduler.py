@@ -33,6 +33,7 @@ from backend.app.core.models import (
 )
 from backend.app.infra.probes.parser import analyze_answer
 from backend.app.modules.geo_monitor.alerts import send_p0_alert_webhook
+from backend.app.modules.geo_monitor.fact_check import build_fast_fact_reviewer, load_approved_project_facts
 
 logger = logging.getLogger(__name__)
 
@@ -261,25 +262,33 @@ class MonitorRuntime:
 
     def submit_batch(self, batch_id: str) -> None:
         """Schedule a batch for rate-limited background execution on the running event loop."""
+        self._submit_coro(batch_id, lambda: self.execute_batch(batch_id))
+
+    def submit_batch_retry(self, batch_id: str, retry_jobs: list[dict[str, str]]) -> None:
+        """Schedule async retry of failed observations in an existing batch (append-only)."""
+        self._submit_coro(batch_id, lambda: self.execute_batch(batch_id, retry_jobs=retry_jobs))
+
+    def _submit_coro(self, batch_id: str, coro_factory) -> None:
         try:
             running_loop = asyncio.get_running_loop()
             self._loop = running_loop
-            self._create_batch_task(batch_id)
+            self._create_batch_task(batch_id, coro_factory)
             return
         except RuntimeError:
             pass
 
         if self._loop is not None and self._loop.is_running():
-            self._loop.call_soon_threadsafe(self._create_batch_task, batch_id)
+            self._loop.call_soon_threadsafe(self._create_batch_task, batch_id, coro_factory)
         else:
             # Fallback for isolated direct-function calls without a running ASGI lifespan.
-            asyncio.run(self.execute_batch(batch_id))
+            asyncio.run(coro_factory())
 
-    def _create_batch_task(self, batch_id: str) -> None:
+    def _create_batch_task(self, batch_id: str, coro_factory=None) -> None:
         existing = self._tasks.get(batch_id)
         if existing is not None and not existing.done():
             return
-        task = asyncio.create_task(self.execute_batch(batch_id), name=f"geo-monitor-batch-{batch_id}")
+        factory = coro_factory or (lambda: self.execute_batch(batch_id))
+        task = asyncio.create_task(factory(), name=f"geo-monitor-batch-{batch_id}")
         self._tasks[batch_id] = task
 
         def _cleanup(_t: asyncio.Task) -> None:
@@ -478,20 +487,32 @@ class MonitorRuntime:
                 self.submit_batch(batch_id)
         return created_batch_ids
 
-    async def execute_batch(self, batch_id: str) -> None:
+    async def execute_batch(
+        self,
+        batch_id: str,
+        *,
+        retry_jobs: list[dict[str, str]] | None = None,
+    ) -> None:
         if self._batch_sem is None:
             self._batch_sem = asyncio.Semaphore(self.max_concurrent_batches)
 
         async with self._batch_sem:
-            await self._run_batch_inner(batch_id)
+            await self._run_batch_inner(batch_id, retry_jobs=retry_jobs)
 
-    async def _run_batch_inner(self, batch_id: str) -> None:
-        # Phase 1: Load job plan and mark batch running in a short DB session.
-        job_meta = await asyncio.to_thread(self._prepare_batch, batch_id)
+    async def _run_batch_inner(
+        self,
+        batch_id: str,
+        *,
+        retry_jobs: list[dict[str, str]] | None = None,
+    ) -> None:
+        is_retry = retry_jobs is not None
+        # Phase 1: Load job plan + approved facts and mark batch running in a short DB session.
+        job_meta = await asyncio.to_thread(self._prepare_batch, batch_id, retry_jobs)
         if job_meta is None:
             return
 
         jobs: list[dict[str, str]] = job_meta["jobs"]
+        approved_facts: list[dict] = job_meta["approved_facts"]
         probe_sem = asyncio.Semaphore(self.probe_concurrency)
         write_lock = asyncio.Lock()
         quota_exhausted = asyncio.Event()
@@ -514,6 +535,9 @@ class MonitorRuntime:
                         question_id=job["question_id"],
                         question_text=job["question_text"],
                         probe_result=res,
+                        approved_facts=approved_facts,
+                        is_retry=is_retry,
+                        retry_of_obs_id=job.get("retry_of"),
                     )
                     if outcome.get("quota_exhausted"):
                         quota_exhausted.set()
@@ -528,6 +552,8 @@ class MonitorRuntime:
                 cancelled=(batch_id in self._cancelled_batches),
                 quota_exhausted=quota_exhausted.is_set(),
                 p0_count=len(p0_samples),
+                is_retry=is_retry,
+                retry_count=len(jobs) if is_retry else 0,
             )
             if summary and p0_samples:
                 await self._dispatch_p0_alert(summary=summary, p0_samples=p0_samples)
@@ -538,13 +564,19 @@ class MonitorRuntime:
                 cancelled=True,
                 quota_exhausted=False,
                 p0_count=len(p0_samples),
+                is_retry=is_retry,
+                retry_count=len(jobs) if is_retry else 0,
             )
             raise
         except Exception as exc:
             logger.exception("Async batch %s failed unexpectedly", batch_id)
             await asyncio.to_thread(self._fail_batch, batch_id=batch_id, error_text=str(exc))
 
-    def _prepare_batch(self, batch_id: str) -> dict | None:
+    def _prepare_batch(
+        self,
+        batch_id: str,
+        retry_jobs: list[dict[str, str]] | None = None,
+    ) -> dict | None:
         session = get_session_factory()()
         try:
             batch = session.get(GeoMonitorBatch, batch_id)
@@ -567,29 +599,38 @@ class MonitorRuntime:
                 session.commit()
                 return None
 
-            snapshot = list(batch.question_snapshot or [])
-            q_ids = [str(item.get("id")) for item in snapshot if isinstance(item, dict) and item.get("id")]
-            q_cities: dict[str, str] = {}
-            if q_ids:
-                for q in session.scalars(select(GeoQuestion).where(GeoQuestion.id.in_(q_ids))).all():
-                    q_cities[q.id] = q.city or project.city or ""
+            approved_facts = load_approved_project_facts(
+                session,
+                org_id=batch.org_id,
+                project_id=project.id,
+            )
 
-            jobs: list[dict[str, str]] = []
-            for item in snapshot:
-                if not isinstance(item, dict) or not item.get("id"):
-                    continue
-                qid = str(item["id"])
-                qtext = str(item.get("text") or "")
-                qcity = str(item.get("city") or q_cities.get(qid) or project.city or "")
-                for platform_id in batch.platforms or []:
-                    jobs.append(
-                        {
-                            "question_id": qid,
-                            "question_text": qtext,
-                            "city": qcity,
-                            "platform_id": str(platform_id),
-                        }
-                    )
+            if retry_jobs is not None:
+                jobs = list(retry_jobs)
+            else:
+                snapshot = list(batch.question_snapshot or [])
+                q_ids = [str(item.get("id")) for item in snapshot if isinstance(item, dict) and item.get("id")]
+                q_cities: dict[str, str] = {}
+                if q_ids:
+                    for q in session.scalars(select(GeoQuestion).where(GeoQuestion.id.in_(q_ids))).all():
+                        q_cities[q.id] = q.city or project.city or ""
+
+                jobs = []
+                for item in snapshot:
+                    if not isinstance(item, dict) or not item.get("id"):
+                        continue
+                    qid = str(item["id"])
+                    qtext = str(item.get("text") or "")
+                    qcity = str(item.get("city") or q_cities.get(qid) or project.city or "")
+                    for platform_id in batch.platforms or []:
+                        jobs.append(
+                            {
+                                "question_id": qid,
+                                "question_text": qtext,
+                                "city": qcity,
+                                "platform_id": str(platform_id),
+                            }
+                        )
 
             batch.status = "running"
             if batch.schedule_id:
@@ -600,7 +641,7 @@ class MonitorRuntime:
                     sched.last_batch_id = batch.id
                     sched.last_error = ""
             session.commit()
-            return {"jobs": jobs}
+            return {"jobs": jobs, "approved_facts": approved_facts}
         finally:
             session.close()
 
@@ -611,6 +652,9 @@ class MonitorRuntime:
         question_id: str,
         question_text: str,
         probe_result,
+        approved_facts: list[dict] | None = None,
+        is_retry: bool = False,
+        retry_of_obs_id: str | None = None,
     ) -> dict:
         session = get_session_factory()()
         try:
@@ -635,6 +679,7 @@ class MonitorRuntime:
 
             p0_sample: dict[str, str] | None = None
             if effective_status == "ok":
+                reviewer = build_fast_fact_reviewer(session, org_id=batch.org_id, project_id=project.id)
                 parsed = analyze_answer(
                     project=project,
                     answer_text=effective_answer,
@@ -643,8 +688,12 @@ class MonitorRuntime:
                         for c in (probe_result.citations or [])
                         if isinstance(c, dict) and c.get("url")
                     ],
+                    approved_facts=approved_facts,
+                    llm_reviewer=reviewer,
                 )
                 batch.valid_count += 1
+                if is_retry:
+                    batch.failed_count = max(0, batch.failed_count - 1)
                 org.monthly_probe_used += 1
                 if parsed["risk_level"] == "p0":
                     p0_sample = {
@@ -654,17 +703,29 @@ class MonitorRuntime:
                         "reason": parsed["inaccurate_reason"] or "命中 P0 资质误述信号",
                     }
             else:
-                batch.failed_count += 1
+                if not is_retry:
+                    batch.failed_count += 1
                 parsed = {
                     "mentioned": False,
                     "cited": False,
+                    "official_cited": False,
                     "citations": [],
+                    "brand_rank": None,
                     "competitors_found": [],
+                    "competitor_ranks": {},
+                    "matched_fact_ids": [],
                     "sentiment": "neutral",
                     "risk_level": "none",
                     "inaccurate_flag": False,
                     "inaccurate_reason": "",
+                    "fact_check": {},
                 }
+
+            raw_payload = dict(probe_result.raw_payload or {})
+            if retry_of_obs_id:
+                raw_payload["retry_of"] = retry_of_obs_id
+            if parsed.get("fact_check"):
+                raw_payload["fact_check"] = parsed["fact_check"]
 
             obs = GeoObservation(
                 org_id=batch.org_id,
@@ -680,12 +741,16 @@ class MonitorRuntime:
                 citations=parsed["citations"],
                 mentioned=parsed["mentioned"],
                 cited=parsed["cited"],
+                official_cited=parsed["official_cited"],
+                brand_rank=parsed["brand_rank"],
                 competitors_found=parsed["competitors_found"],
+                competitor_ranks=parsed["competitor_ranks"],
+                matched_fact_ids=parsed["matched_fact_ids"],
                 sentiment=parsed["sentiment"],
                 risk_level=parsed["risk_level"],
                 inaccurate_flag=parsed["inaccurate_flag"],
                 inaccurate_reason=parsed["inaccurate_reason"],
-                raw_payload=probe_result.raw_payload or {},
+                raw_payload=raw_payload,
             )
             session.add(obs)
             session.commit()
@@ -700,6 +765,8 @@ class MonitorRuntime:
         cancelled: bool,
         quota_exhausted: bool,
         p0_count: int,
+        is_retry: bool = False,
+        retry_count: int = 0,
     ) -> dict | None:
         session = get_session_factory()()
         try:
@@ -728,7 +795,7 @@ class MonitorRuntime:
                 session,
                 org_id=batch.org_id,
                 actor_user_id=batch.created_by if batch.trigger_source != "schedule_auto" else None,
-                action="geo_monitor.batch_executed",
+                action="geo_monitor.batch_retry_completed" if is_retry else "geo_monitor.batch_executed",
                 target_type="geo_monitor_batch",
                 target_id=batch.id,
                 detail={
@@ -739,6 +806,7 @@ class MonitorRuntime:
                     "status": final_status,
                     "schedule_id": batch.schedule_id,
                     "trigger_source": batch.trigger_source,
+                    **({"retry_count": retry_count} if is_retry else {}),
                 },
             )
             session.commit()

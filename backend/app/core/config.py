@@ -37,8 +37,12 @@ class Settings(BaseSettings):
     zhipu_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
     doubao_api_key: str = ""
     doubao_base_url: str = "https://ark.cn-beijing.volces.com/api/v3"
+    doubao_model: str = "doubao-1-5-pro-32k-250115"
+    doubao_web_search_enabled: bool = False
     kimi_api_key: str = ""
     kimi_base_url: str = "https://api.moonshot.cn/v1"
+    kimi_model: str = "moonshot-v1-8k"
+    kimi_web_search_enabled: bool = True
 
     alert_webhook_url: str = ""
 
@@ -47,6 +51,7 @@ class Settings(BaseSettings):
     monitor_scheduler_poll_seconds: int = 60
     monitor_probe_concurrency: int = 4
     monitor_max_concurrent_batches: int = 2
+    monitor_fact_llm_review_enabled: bool = True
 
     @property
     def cors_origin_list(self) -> list[str]:

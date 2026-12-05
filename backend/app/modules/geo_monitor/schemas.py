@@ -92,7 +92,13 @@ class ObservationItem(BaseModel):
     citations: list[dict]
     mentioned: bool
     cited: bool
+    official_cited: bool = False
+    third_party_cited: bool = False
+    brand_rank: int | None = None
     competitors_found: list[str]
+    competitor_ranks: dict[str, int] = Field(default_factory=dict)
+    matched_fact_ids: list[str] = Field(default_factory=list)
+    fact_check: dict = Field(default_factory=dict)
     sentiment: str
     risk_level: str
     inaccurate_flag: bool
@@ -182,3 +188,8 @@ class ScheduleItem(BaseModel):
 class ScheduleRunResponse(BaseModel):
     schedule: ScheduleItem
     batch: BatchItem
+
+
+class BatchRetryResponse(BaseModel):
+    batch: BatchItem
+    retry_count: int

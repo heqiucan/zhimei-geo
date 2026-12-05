@@ -113,6 +113,7 @@ export interface MonitorPlatformInfo {
   label: string;
   configured: boolean;
   web_search: boolean;
+  model?: string;
 }
 
 export interface MonitorSummaryResponse {
@@ -249,6 +250,11 @@ export interface GeoScheduleRunResponse {
   batch: GeoBatchItem;
 }
 
+export interface GeoBatchRetryResponse {
+  batch: GeoBatchItem;
+  retry_count: number;
+}
+
 export interface GeoCitationItem {
   domain: string;
   channel_label: string;
@@ -273,7 +279,20 @@ export interface GeoObservationItem {
   citations: GeoCitationItem[];
   mentioned: boolean;
   cited: boolean;
+  official_cited?: boolean;
+  third_party_cited?: boolean;
+  brand_rank?: number | null;
   competitors_found: string[];
+  competitor_ranks?: Record<string, number>;
+  matched_fact_ids?: string[];
+  fact_check?: {
+    approved_fact_count?: number;
+    matched_fact_ids?: string[];
+    conflict_fact_ids?: string[];
+    aligned_fact_ids?: string[];
+    model_reviewed?: boolean;
+    fallback_reason?: string;
+  };
   sentiment: string;
   risk_level: string;
   inaccurate_flag: boolean;

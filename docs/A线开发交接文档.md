@@ -13,10 +13,10 @@
 | 工作区路径 | `c:\Gemini\智媒GEO`（远端 `https://github.com/heqiucan/zhimei-geo.git`） |
 | 当前分支 | `feat/a-monitor-schedule`（从 `main` 最新提交 `959bfff` 切出） |
 | 分支归属 | **A 线**：侧边栏第 1 组「监测与洞察」+ 第 2 组「权威事实底座」（共 5 个页面）；B 线由同事负责第 3、4 组 |
-| 数据库与迁移基线 | 本机 PostgreSQL 库 `zhimei_geo`；当前 Alembic 迁移链：`20261201_0001` → `20261204_0002`（新增 `geo_monitor_schedules` 与 `geo_monitor_batches` 增量字段） |
+| 数据库与迁移基线 | 本机 PostgreSQL 库 `zhimei_geo`；当前 Alembic 迁移链：`20261201_0001` → `20261204_0002`（定时计划表）→ `20261205_0003`（观测位次、官网引用与权威事实比对字段） |
 | 本地工具链（已验证） | Python 3.12.5（`.venv`）、Node v24.14.1 / npm 11.11.0、Git 2.56.1 |
 | 本地演示账号 | `admin@demo-clinic.local` / `123456`（仅早期初始化未重置的老库为 `Demo@2026`） |
-| 上次完整验收基线 | 后端 `pytest backend/tests` **15/15 通过**；本机 PostgreSQL 已升级至 `20261204_0002`；前端 `npm run build` 0 报错通过；真实浏览器已验证定时巡检新建/刷新持久化/立即异步执行 24 条入库/历史批次抽屉（控制台 0 报错） |
+| 上次完整验收基线 | 后端 `pytest backend/tests` **20/20 通过**；本机 PostgreSQL 已升级至 `20261205_0003`；前端 `npm run build` 0 报错通过；Edge 实测定时巡检、后端筛选、一键重试失败与总览页 0 报错 |
 | 环境边界提醒 | ① 当前未挂载外部 MCP（`~/.gemini/config/mcp_config.json` 为空）；② Windows 沙盒下 `pytest`、连接 PostgreSQL、`git add/commit/push`、外网及供浏览器访问的本地服务需按单命令申请沙盒外放行 |
 
 ---
@@ -34,9 +34,9 @@
 
 | 侧栏页面 | 当前实现状态 | 最小代码入口 | 核心缺口 |
 |---|---|---|---|
-| **1. 品牌可见度总览** | 已真实落地（PostgreSQL 实库聚合 + 趋势图 + 竞品表） | `frontend/src/features/geo/projects/ProjectOverviewPage.tsx`<br>`BrandVisibilityTrendCard.tsx`<br>`CompetitionLandscapeCard.tsx`<br>`backend/app/modules/geo_projects/router.py`（仅总览聚合） | 竞品表「首推占比 / 前 3 占比」因未解析推荐位次暂显示 `—`；缺按业务线/意图筛选 |
-| **2. 问题库与得分** | 已真实落地（CRUD + CSV/XLSX/粘贴智能导入去重分类 + DeepSeek/智谱在线探针 + C 端人工导入） | `frontend/src/features/geo/monitor/MonitorPage.tsx`<br>`QuestionImportModal.tsx`<br>`backend/app/modules/geo_monitor/{router.py,service.py,schemas.py,importer.py}` | 豆包/Kimi 未配联网搜索且未真 Key 联调；大批量问题同步探针易超时；缺问题批量编辑/停用与单题趋势 |
-| **3. 回答与信源记录** | 已真实落地（回答原文、引用域名归类、P0 基础词检测、单条失败重试） | `backend/app/infra/probes/{providers.py,parser.py,base.py}`<br>`frontend/src/features/geo/monitor/MonitorPage.tsx` | `parser.py` 第 101 行 `approved_fact_texts` 尚未接入真误述比对；缺推荐位次解析、多维筛选与一键重试全部失败样本 |
+| **1. 品牌可见度总览** | 已真实落地（PostgreSQL 实库聚合 + 趋势图 + 竞品表已接真实「首推占比 / 前 3 占比」+ 官网直引/第三方引用拆分） | `frontend/src/features/geo/projects/ProjectOverviewPage.tsx`<br>`BrandVisibilityTrendCard.tsx`<br>`CompetitionLandscapeCard.tsx`<br>`backend/app/modules/geo_projects/router.py`（仅总览聚合） | 缺按业务线/意图筛选与点击钻取到对应回答证据 |
+| **2. 问题库与得分** | 已真实落地（CRUD + CSV/XLSX/粘贴智能导入去重分类 + 异步并发在线探针 + C 端人工导入） | `frontend/src/features/geo/monitor/MonitorPage.tsx`<br>`QuestionImportModal.tsx`<br>`backend/app/modules/geo_monitor/{router.py,service.py,schemas.py,importer.py}` | 豆包/Kimi 接入参数已就绪待填真 Key 实测；缺问题批量编辑/停用与单题趋势 |
+| **3. 回答与信源记录** | 已真实落地（推荐位次解析、两层权威事实误述比对、官网/第三方引用分算、后端多维筛选、单条与批次失败一键异步重试） | `backend/app/infra/probes/{providers.py,parser.py,base.py}`<br>`backend/app/modules/geo_monitor/fact_check.py`<br>`frontend/src/features/geo/monitor/MonitorPage.tsx` | 豆包/Kimi 拿到真 Key 后做外网实测 |
 | **4. 定时巡检计划** | **已真实落地（PostgreSQL + 60s 轻量轮询 + 并发限速异步批量探测 + P0 Webhook 告警）**；`post_publish` 已预留字段待与 B 线联调 | `frontend/src/features/geo/monitor/SchedulePanel.tsx`<br>`backend/app/modules/geo_monitor/{scheduler.py,alerts.py,router.py,service.py,schemas.py}` | 后续与 B 线发布流联调 `post_publish` T+7/T+14 自动复测 |
 | **5. 权威事实库** | 已真实落地（不可变版本链 + 隐私硬拦截 + 审校分权 + Schema/llms.txt 导出） | `backend/app/modules/knowledge/{router.py,service.py,schemas.py}`<br>`frontend/src/features/geo/knowledge/KnowledgePage.tsx` | 仅支持逐条手填（缺文档批量导入）；缺资质/广审号到期 30 天预警与过期拦截；缺与误述回答的反向关联 |
 

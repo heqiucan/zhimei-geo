@@ -47,8 +47,11 @@ export default function MonitorPage({
   const { notify } = useGeoStore();
   const [questions, setQuestions] = useState<GeoQuestionItem[]>([]);
   const [observations, setObservations] = useState<GeoObservationItem[]>([]);
+  const [serverFilteredObs, setServerFilteredObs] = useState<GeoObservationItem[] | null>(null);
+  const [batches, setBatches] = useState<GeoBatchItem[]>([]);
   const [platforms, setPlatforms] = useState<MonitorPlatformInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [retryingBatch, setRetryingBatch] = useState(false);
   const [error, setError] = useState('');
 
   const [evidenceTab, setEvidenceTab] = useState<EvidenceSubTab>('evidence');
@@ -109,6 +112,7 @@ export default function MonitorPage({
       setPlatforms(summary.platforms);
       setQuestions(qList);
       setObservations(obsList);
+      setBatches(batchList);
       setImpQuestionId((prev) => (prev && qList.some((q) => q.id === prev) ? prev : qList[0]?.id || ''));
       const configured = summary.platforms.filter((p) => p.configured).map((p) => p.id);
       if (configured.length) {
@@ -156,17 +160,71 @@ export default function MonitorPage({
     return () => window.clearInterval(timer);
   }, [activeBatchId, isActiveBatchRunning, loadAll, notify, onQuotaChanged, project.id]);
 
-  const filteredObs = observations.filter((row) => {
-    if (batchFilter && row.batch_id !== batchFilter) return false;
+  // Server-side observation filtering on Evidence page (platform / capture_mode / risk_level / status / batch_id)
+  const hasServerFilter = Boolean(batchFilter || platformFilter || captureFilter || statusFilter);
+
+  useEffect(() => {
+    if (section !== 'evidence' || !hasServerFilter) {
+      setServerFilteredObs(null);
+      return;
+    }
+    let active = true;
+    const params: {
+      batch_id?: string;
+      platform?: string;
+      capture_mode?: string;
+      risk_level?: string;
+      status?: string;
+      mentioned?: boolean;
+    } = {};
+    if (batchFilter) params.batch_id = batchFilter;
+    if (platformFilter) params.platform = platformFilter;
+    if (captureFilter) params.capture_mode = captureFilter;
+    if (statusFilter === 'p0') params.risk_level = 'p0';
+    if (statusFilter === 'failed') params.status = 'failed';
+    if (statusFilter === 'unmentioned') {
+      params.status = 'ok';
+      params.mentioned = false;
+    }
+
+    api
+      .listObservations(project.id, params)
+      .then((rows) => {
+        if (active) setServerFilteredObs(rows);
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : '筛选监测记录失败');
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    batchFilter,
+    captureFilter,
+    hasServerFilter,
+    observations.length,
+    platformFilter,
+    project.id,
+    section,
+    statusFilter,
+  ]);
+
+  const evidenceBaseObs = serverFilteredObs ?? observations;
+  const filteredObs = evidenceBaseObs.filter((row) => {
     if (selectedQuestionId && row.question_id !== selectedQuestionId) return false;
     if (search && !row.question_text.includes(search) && !row.answer_text.includes(search)) return false;
-    if (platformFilter && row.platform !== platformFilter) return false;
-    if (captureFilter && row.capture_mode !== captureFilter) return false;
-    if (statusFilter === 'p0' && row.risk_level !== 'p0') return false;
-    if (statusFilter === 'unmentioned' && !(row.status === 'ok' && !row.mentioned)) return false;
-    if (statusFilter === 'failed' && row.status !== 'failed') return false;
     return true;
   });
+
+  const retryableBatch = useMemo(() => {
+    const candidates = batches.filter(
+      (b) => b.failed_count > 0 && b.status !== 'queued' && b.status !== 'running'
+    );
+    if (batchFilter) {
+      return candidates.find((b) => b.id === batchFilter) || null;
+    }
+    return candidates[0] || null;
+  }, [batches, batchFilter]);
 
   const handleAddQuestion = async (e: FormEvent) => {
     e.preventDefault();
@@ -308,6 +366,22 @@ export default function MonitorPage({
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : '重试失败');
+    }
+  };
+
+  const handleRetryBatchFailed = async (batchId: string) => {
+    setRetryingBatch(true);
+    setError('');
+    try {
+      const res = await api.retryBatchFailed(project.id, batchId);
+      setActiveBatch(res.batch);
+      notify(
+        `已启动失败样本批量重跑（批次 ${res.batch.id}，共重试 ${res.retry_count} 条失败样本，已成功样本自动跳过）。`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '一键重试失败样本启动失败');
+    } finally {
+      setRetryingBatch(false);
     }
   };
 
@@ -474,6 +548,20 @@ export default function MonitorPage({
                 </>
               ) : (
                 <>
+                  {retryableBatch && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={retryingBatch || isActiveBatchRunning}
+                      title={`仅重跑批次 ${retryableBatch.id} 中尚未成功的失败样本`}
+                      onClick={() => void handleRetryBatchFailed(retryableBatch.id)}
+                    >
+                      <RefreshCw size={15} />
+                      {retryingBatch
+                        ? '启动重试中...'
+                        : `一键重试失败 (${retryableBatch.failed_count})`}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn"
@@ -847,10 +935,10 @@ export default function MonitorPage({
                   <tr>
                     <th>问题 / 意图</th>
                     <th>平台与轨道</th>
-                    <th>品牌提及</th>
+                    <th>品牌提及与顺位</th>
                     <th>来源引用</th>
-                    <th>竞品出现</th>
-                    <th>风险诊断</th>
+                    <th>竞品与顺位</th>
+                    <th>风险与事实核查</th>
                     <th>操作</th>
                   </tr>
                 </thead>
@@ -871,30 +959,66 @@ export default function MonitorPage({
                         {row.status === 'failed' ? (
                           '—'
                         ) : row.mentioned ? (
-                          <span className="badge good">已提及</span>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                            <span className="badge good">已提及</span>
+                            {typeof row.brand_rank === 'number' && row.brand_rank > 0 && (
+                              <span className={`badge ${row.brand_rank === 1 ? 'good' : 'accent'}`}>
+                                推荐第 {row.brand_rank} 位
+                              </span>
+                            )}
+                          </div>
                         ) : (
                           <span className="badge">未提及</span>
                         )}
                       </td>
                       <td>
-                        {row.status === 'failed'
-                          ? '—'
-                          : row.cited
-                            ? `${row.citations.length} 条引用`
-                            : '无引用'}
+                        {row.status === 'failed' ? (
+                          '—'
+                        ) : !row.cited ? (
+                          '无引用'
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                            {row.official_cited && <span className="badge good">官网直引</span>}
+                            {row.third_party_cited && (
+                              <span className="badge accent">
+                                外部 {row.citations.filter((c) => !c.is_official).length} 条
+                              </span>
+                            )}
+                            {!row.official_cited && !row.third_party_cited && (
+                              <span>{row.citations.length} 条引用</span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="muted">
-                        {row.competitors_found.length ? row.competitors_found.join('、') : '—'}
+                        {row.competitors_found.length
+                          ? row.competitors_found
+                              .map((comp) => {
+                                const rk = row.competitor_ranks?.[comp];
+                                return typeof rk === 'number' && rk > 0 ? `${comp}(#${rk})` : comp;
+                              })
+                              .join('、')
+                          : '—'}
                       </td>
                       <td>
                         {row.status === 'failed' ? (
                           <span className="badge warn">失败 ({row.error_code})</span>
-                        ) : row.risk_level === 'p0' ? (
-                          <span className="badge danger">P0 疑似误述</span>
-                        ) : row.risk_level === 'p1' ? (
-                          <span className="badge warn">缺口 / 无引用</span>
                         ) : (
-                          <span className="badge good">正常观察</span>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                            {row.risk_level === 'p0' ? (
+                              <span className="badge danger">P0 疑似误述</span>
+                            ) : row.risk_level === 'p1' ? (
+                              <span className="badge warn">缺口 / 无引用</span>
+                            ) : (
+                              <span className="badge good">正常观察</span>
+                            )}
+                            {(row.matched_fact_ids?.length || 0) > 0 && (
+                              <span className="badge">
+                                核验 {row.matched_fact_ids?.length} 份事实
+                                {row.fact_check?.model_reviewed ? ' · AI复核' : ''}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td>
@@ -946,6 +1070,33 @@ export default function MonitorPage({
           <div>
             <div className="muted" style={{ marginBottom: 6 }}>原始提问</div>
             <strong>{selectedObs.question_text}</strong>
+          </div>
+
+          <div className="alert" style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
+            <div>
+              <strong>推荐位次与信源解析</strong>：我方顺位{' '}
+              <code>
+                {typeof selectedObs.brand_rank === 'number' && selectedObs.brand_rank > 0
+                  ? `第 ${selectedObs.brand_rank} 位`
+                  : '未上榜 / 否定语境'}
+              </code>
+              {' ｜ '}官网直引：<strong>{selectedObs.official_cited ? '是' : '否'}</strong>
+              {' ｜ '}第三方信源：<strong>{selectedObs.third_party_cited ? '是' : '否'}</strong>
+            </div>
+            {Object.keys(selectedObs.competitor_ranks || {}).length > 0 && (
+              <div className="muted">
+                竞品顺位：
+                {Object.entries(selectedObs.competitor_ranks || {})
+                  .sort((a, b) => a[1] - b[1])
+                  .map(([name, rk]) => `${name} #${rk}`)
+                  .join(' · ')}
+              </div>
+            )}
+            <div className="muted">
+              权威事实比对：已加载 {selectedObs.fact_check?.approved_fact_count ?? 0} 份有效事实，关联{' '}
+              {selectedObs.matched_fact_ids?.length ?? 0} 份
+              {selectedObs.fact_check?.model_reviewed ? '（已触发低成本模型复核）' : '（本地零成本规则核查）'}
+            </div>
           </div>
 
           <div>

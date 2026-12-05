@@ -9,6 +9,7 @@ from backend.app.core.security import CurrentUser, get_current_user, require_rol
 from backend.app.modules.geo_monitor import service
 from backend.app.modules.geo_monitor.schemas import (
     BatchItem,
+    BatchRetryResponse,
     FanoutPreviewRequest,
     ManualObservationCreateRequest,
     ObservationItem,
@@ -153,6 +154,20 @@ def cancel_batch(
     return service.cancel_batch(db, current, project_id, batch_id)
 
 
+@router.post(
+    "/batches/{batch_id}/retry-failed",
+    response_model=BatchRetryResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def retry_failed_batch(
+    project_id: str,
+    batch_id: str,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> BatchRetryResponse:
+    return service.enqueue_batch_retry_failed(db, current, project_id, batch_id)
+
+
 @router.get("/schedules", response_model=list[ScheduleItem])
 def list_schedules(
     project_id: str,
@@ -226,6 +241,7 @@ def list_observations(
     capture_mode: str | None = Query(default=None),
     risk_level: str | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
+    mentioned: bool | None = Query(default=None),
     current: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ObservationItem]:
@@ -238,6 +254,7 @@ def list_observations(
         capture_mode=capture_mode,
         risk_level=risk_level,
         status_filter=status_filter,
+        mentioned=mentioned,
     )
 
 

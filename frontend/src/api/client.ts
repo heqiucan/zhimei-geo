@@ -1,6 +1,7 @@
 import type {
   AuthSession,
   GeoBatchItem,
+  GeoBatchRetryResponse,
   GeoObservationItem,
   GeoProject,
   GeoQuestionItem,
@@ -286,6 +287,11 @@ export const api = {
       `/api/v1/geo/projects/${projectId}/monitor/batches/${batchId}/cancel`,
       { method: 'POST' }
     ),
+  retryBatchFailed: (projectId: string, batchId: string) =>
+    request<GeoBatchRetryResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/batches/${batchId}/retry-failed`,
+      { method: 'POST' }
+    ),
   listSchedules: (projectId: string) =>
     request<GeoScheduleItem[]>(`/api/v1/geo/projects/${projectId}/monitor/schedules`),
   createSchedule: (projectId: string, payload: GeoScheduleCreatePayload) =>
@@ -320,6 +326,7 @@ export const api = {
       capture_mode?: string;
       risk_level?: string;
       status?: string;
+      mentioned?: boolean;
     }
   ) => {
     const qs = new URLSearchParams();
@@ -328,6 +335,7 @@ export const api = {
     if (params?.capture_mode) qs.set('capture_mode', params.capture_mode);
     if (params?.risk_level) qs.set('risk_level', params.risk_level);
     if (params?.status) qs.set('status', params.status);
+    if (typeof params?.mentioned === 'boolean') qs.set('mentioned', String(params.mentioned));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<GeoObservationItem[]>(
       `/api/v1/geo/projects/${projectId}/monitor/observations${suffix}`
