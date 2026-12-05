@@ -1,6 +1,7 @@
 """FastAPI application assembly (public shared entry)."""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -12,20 +13,39 @@ from backend.app.core.config import REPO_ROOT, get_settings
 from backend.app.core.database import configure_database
 from backend.app.modules.auth.router import router as auth_router
 from backend.app.modules.geo_monitor.router import router as geo_monitor_router
+from backend.app.modules.geo_monitor.scheduler import MonitorRuntime, set_monitor_runtime
 from backend.app.modules.geo_projects.router import router as geo_projects_router
 from backend.app.modules.geo_reports.router import router as geo_reports_router
 from backend.app.modules.geo_workflow.router import router as geo_workflow_router
 from backend.app.modules.knowledge.router import router as knowledge_router
 
 
-def create_app(*, database_url: str | None = None, frontend_dist: Path | None = None) -> FastAPI:
+def create_app(
+    *,
+    database_url: str | None = None,
+    frontend_dist: Path | None = None,
+    enable_scheduler: bool | None = None,
+) -> FastAPI:
     settings = get_settings()
     configure_database(database_url or settings.database_url)
+    monitor_runtime = MonitorRuntime(scheduler_enabled=enable_scheduler)
+    set_monitor_runtime(monitor_runtime)
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        set_monitor_runtime(monitor_runtime)
+        application.state.monitor_runtime = monitor_runtime
+        await monitor_runtime.start()
+        try:
+            yield
+        finally:
+            await monitor_runtime.stop()
 
     app = FastAPI(
         title="智媒 GEO · 医美企业版 API",
         version="0.1.0",
         description="国内大型医美集团 AI 搜索可见性监测与事实驱动合规内容优化平台（可插拔 GEO 模块）",
+        lifespan=lifespan,
     )
 
     app.add_middleware(

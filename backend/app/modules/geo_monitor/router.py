@@ -16,6 +16,10 @@ from backend.app.modules.geo_monitor.schemas import (
     QuestionBatchCreateRequest,
     QuestionImportFileResponse,
     QuestionItem,
+    ScheduleCreateRequest,
+    ScheduleItem,
+    ScheduleRunResponse,
+    ScheduleUpdateRequest,
 )
 
 router = APIRouter(prefix="/api/v1/geo/projects/{project_id}/monitor", tags=["geo-monitor"])
@@ -117,6 +121,101 @@ def run_online_batch(
     db: Session = Depends(get_db),
 ) -> dict:
     return service.run_online_batch(db, current, project_id, payload)
+
+
+@router.post("/batches/online/async", response_model=BatchItem, status_code=status.HTTP_202_ACCEPTED)
+async def run_online_batch_async(
+    project_id: str,
+    payload: OnlineBatchCreateRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> BatchItem:
+    return service.enqueue_online_batch_async(db, current, project_id, payload)
+
+
+@router.get("/batches/{batch_id}", response_model=BatchItem)
+def get_batch_detail(
+    project_id: str,
+    batch_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> BatchItem:
+    return service.get_batch(db, current, project_id, batch_id)
+
+
+@router.post("/batches/{batch_id}/cancel", response_model=BatchItem)
+def cancel_batch(
+    project_id: str,
+    batch_id: str,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> BatchItem:
+    return service.cancel_batch(db, current, project_id, batch_id)
+
+
+@router.get("/schedules", response_model=list[ScheduleItem])
+def list_schedules(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ScheduleItem]:
+    return service.list_schedules(db, current, project_id)
+
+
+@router.post("/schedules", response_model=ScheduleItem, status_code=status.HTTP_201_CREATED)
+def create_schedule(
+    project_id: str,
+    payload: ScheduleCreateRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> ScheduleItem:
+    return service.create_schedule(db, current, project_id, payload)
+
+
+@router.patch("/schedules/{schedule_id}", response_model=ScheduleItem)
+def update_schedule(
+    project_id: str,
+    schedule_id: str,
+    payload: ScheduleUpdateRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> ScheduleItem:
+    return service.update_schedule(db, current, project_id, schedule_id, payload)
+
+
+@router.delete("/schedules/{schedule_id}")
+def delete_schedule(
+    project_id: str,
+    schedule_id: str,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> dict:
+    return service.archive_schedule(db, current, project_id, schedule_id)
+
+
+@router.post(
+    "/schedules/{schedule_id}/run-now",
+    response_model=ScheduleRunResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def run_schedule_now(
+    project_id: str,
+    schedule_id: str,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> ScheduleRunResponse:
+    return service.run_schedule_now(db, current, project_id, schedule_id)
+
+
+@router.get("/schedules/{schedule_id}/batches", response_model=list[BatchItem])
+def list_schedule_batches(
+    project_id: str,
+    schedule_id: str,
+    limit: int = Query(default=20, ge=1, le=100),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[BatchItem]:
+    return service.list_schedule_batches(db, current, project_id, schedule_id, limit=limit)
 
 
 @router.get("/observations", response_model=list[ObservationItem])

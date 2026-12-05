@@ -109,5 +109,76 @@ class BatchItem(BaseModel):
     total_count: int
     valid_count: int
     failed_count: int
+    completed_count: int = 0
+    p0_count: int = 0
+    schedule_id: str | None = None
+    trigger_source: str = "manual"
     created_at: str
     finished_at: str | None
+
+
+class ScheduleCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    frequency_type: Literal["daily", "weekly", "post_publish"] = "weekly"
+    weekdays: list[int] = Field(default_factory=lambda: [1, 3, 5])
+    run_time: str = Field(default="09:00", max_length=5)
+    timezone: str = Field(default="Asia/Shanghai", max_length=40)
+    platforms: list[str] = Field(min_length=1, max_length=6)
+    question_scope: Literal["all_active", "high_priority", "service_line", "intent"] = "all_active"
+    service_lines: list[str] = Field(default_factory=list)
+    intents: list[str] = Field(default_factory=list)
+    p0_alert_enabled: bool = True
+    p0_alert_webhook: str = Field(default="", max_length=500)
+    reprobe_after_publish: bool = False
+    is_enabled: bool = True
+
+
+class ScheduleUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    frequency_type: Literal["daily", "weekly", "post_publish"] | None = None
+    weekdays: list[int] | None = None
+    run_time: str | None = Field(default=None, max_length=5)
+    timezone: str | None = Field(default=None, max_length=40)
+    platforms: list[str] | None = Field(default=None, min_length=1, max_length=6)
+    question_scope: Literal["all_active", "high_priority", "service_line", "intent"] | None = None
+    service_lines: list[str] | None = None
+    intents: list[str] | None = None
+    p0_alert_enabled: bool | None = None
+    p0_alert_webhook: str | None = Field(default=None, max_length=500)
+    reprobe_after_publish: bool | None = None
+    is_enabled: bool | None = None
+
+
+class ScheduleItem(BaseModel):
+    id: str
+    project_id: str
+    name: str
+    frequency_type: str
+    weekdays: list[int]
+    run_time: str
+    timezone: str
+    platforms: list[str]
+    question_scope: str
+    service_lines: list[str]
+    intents: list[str]
+    p0_alert_enabled: bool
+    p0_alert_webhook_configured: bool
+    p0_alert_webhook_masked: str
+    uses_global_webhook: bool = False
+    reprobe_after_publish: bool
+    is_enabled: bool
+    next_run_at: str | None
+    last_run_at: str | None
+    last_batch_id: str | None
+    last_status: str
+    last_error: str
+    matched_question_count: int
+    estimated_quota: int
+    last_batch: BatchItem | None = None
+    created_at: str
+    updated_at: str
+
+
+class ScheduleRunResponse(BaseModel):
+    schedule: ScheduleItem
+    batch: BatchItem

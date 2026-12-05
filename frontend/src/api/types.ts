@@ -171,8 +171,82 @@ export interface GeoBatchItem {
   total_count: number;
   valid_count: number;
   failed_count: number;
+  completed_count?: number;
+  p0_count?: number;
+  schedule_id?: string | null;
+  trigger_source?: string;
   created_at: string;
   finished_at: string | null;
+}
+
+export type ScheduleFrequencyType = 'daily' | 'weekly' | 'post_publish';
+export type ScheduleQuestionScope = 'all_active' | 'high_priority' | 'service_line' | 'intent';
+
+export interface GeoScheduleItem {
+  id: string;
+  project_id: string;
+  name: string;
+  frequency_type: ScheduleFrequencyType;
+  weekdays: number[];
+  run_time: string;
+  timezone: string;
+  platforms: string[];
+  question_scope: ScheduleQuestionScope;
+  service_lines: string[];
+  intents: string[];
+  p0_alert_enabled: boolean;
+  p0_alert_webhook_configured: boolean;
+  p0_alert_webhook_masked: string;
+  uses_global_webhook: boolean;
+  reprobe_after_publish: boolean;
+  is_enabled: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_batch_id: string | null;
+  last_status: string;
+  last_error: string;
+  matched_question_count: number;
+  estimated_quota: number;
+  last_batch: GeoBatchItem | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GeoScheduleCreatePayload {
+  name: string;
+  frequency_type: ScheduleFrequencyType;
+  weekdays: number[];
+  run_time: string;
+  timezone?: string;
+  platforms: string[];
+  question_scope: ScheduleQuestionScope;
+  service_lines?: string[];
+  intents?: string[];
+  p0_alert_enabled: boolean;
+  p0_alert_webhook?: string;
+  reprobe_after_publish?: boolean;
+  is_enabled?: boolean;
+}
+
+export interface GeoScheduleUpdatePayload {
+  name?: string;
+  frequency_type?: ScheduleFrequencyType;
+  weekdays?: number[];
+  run_time?: string;
+  timezone?: string;
+  platforms?: string[];
+  question_scope?: ScheduleQuestionScope;
+  service_lines?: string[];
+  intents?: string[];
+  p0_alert_enabled?: boolean;
+  p0_alert_webhook?: string;
+  reprobe_after_publish?: boolean;
+  is_enabled?: boolean;
+}
+
+export interface GeoScheduleRunResponse {
+  schedule: GeoScheduleItem;
+  batch: GeoBatchItem;
 }
 
 export interface GeoCitationItem {

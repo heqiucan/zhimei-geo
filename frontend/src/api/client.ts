@@ -4,6 +4,10 @@ import type {
   GeoObservationItem,
   GeoProject,
   GeoQuestionItem,
+  GeoScheduleCreatePayload,
+  GeoScheduleItem,
+  GeoScheduleRunResponse,
+  GeoScheduleUpdatePayload,
   KnowledgeListResponse,
   KnowledgeSourceItem,
   KnowledgeVersionItem,
@@ -262,10 +266,51 @@ export const api = {
     }),
   listBatches: (projectId: string) =>
     request<GeoBatchItem[]>(`/api/v1/geo/projects/${projectId}/monitor/batches`),
+  getBatch: (projectId: string, batchId: string) =>
+    request<GeoBatchItem>(`/api/v1/geo/projects/${projectId}/monitor/batches/${batchId}`),
   runOnlineBatch: (projectId: string, payload: { platforms: string[]; question_ids?: string[] }) =>
     request<{ batch: GeoBatchItem; observations: GeoObservationItem[] }>(
       `/api/v1/geo/projects/${projectId}/monitor/batches/online`,
       { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  runOnlineBatchAsync: (
+    projectId: string,
+    payload: { platforms: string[]; question_ids?: string[] }
+  ) =>
+    request<GeoBatchItem>(`/api/v1/geo/projects/${projectId}/monitor/batches/online/async`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  cancelBatch: (projectId: string, batchId: string) =>
+    request<GeoBatchItem>(
+      `/api/v1/geo/projects/${projectId}/monitor/batches/${batchId}/cancel`,
+      { method: 'POST' }
+    ),
+  listSchedules: (projectId: string) =>
+    request<GeoScheduleItem[]>(`/api/v1/geo/projects/${projectId}/monitor/schedules`),
+  createSchedule: (projectId: string, payload: GeoScheduleCreatePayload) =>
+    request<GeoScheduleItem>(`/api/v1/geo/projects/${projectId}/monitor/schedules`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateSchedule: (projectId: string, scheduleId: string, payload: GeoScheduleUpdatePayload) =>
+    request<GeoScheduleItem>(
+      `/api/v1/geo/projects/${projectId}/monitor/schedules/${scheduleId}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
+  deleteSchedule: (projectId: string, scheduleId: string) =>
+    request<{ id: string; is_archived: boolean }>(
+      `/api/v1/geo/projects/${projectId}/monitor/schedules/${scheduleId}`,
+      { method: 'DELETE' }
+    ),
+  runScheduleNow: (projectId: string, scheduleId: string) =>
+    request<GeoScheduleRunResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/schedules/${scheduleId}/run-now`,
+      { method: 'POST' }
+    ),
+  listScheduleBatches: (projectId: string, scheduleId: string, limit = 20) =>
+    request<GeoBatchItem[]>(
+      `/api/v1/geo/projects/${projectId}/monitor/schedules/${scheduleId}/batches?limit=${limit}`
     ),
   listObservations: (
     projectId: string,

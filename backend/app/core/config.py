@@ -42,6 +42,12 @@ class Settings(BaseSettings):
 
     alert_webhook_url: str = ""
 
+    # Lightweight in-process monitor scheduler & async batch probe limits
+    monitor_scheduler_enabled: bool = True
+    monitor_scheduler_poll_seconds: int = 60
+    monitor_probe_concurrency: int = 4
+    monitor_max_concurrent_batches: int = 2
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

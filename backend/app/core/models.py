@@ -188,6 +188,47 @@ class GeoQuestion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
+class GeoMonitorSchedule(Base):
+    __tablename__ = "geo_monitor_schedules"
+    __table_args__ = (
+        Index("ix_geo_schedules_org_project", "org_id", "project_id"),
+        Index("ix_geo_schedules_due", "is_enabled", "is_archived", "next_run_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("sch"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    # daily | weekly | post_publish (post_publish reserved for B-line publish integration)
+    frequency_type: Mapped[str] = mapped_column(String(24), nullable=False, default="weekly")
+    # ISO weekdays: 1=Mon .. 7=Sun (empty for daily/post_publish)
+    weekdays: Mapped[list[int]] = mapped_column(JSONType, nullable=False, default=list)
+    run_time: Mapped[str] = mapped_column(String(5), nullable=False, default="09:00")
+    timezone: Mapped[str] = mapped_column(String(40), nullable=False, default="Asia/Shanghai")
+    platforms: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    # all_active | high_priority | service_line | intent
+    question_scope: Mapped[str] = mapped_column(String(24), nullable=False, default="all_active")
+    service_lines: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    intents: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    p0_alert_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    p0_alert_webhook: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    reprobe_after_publish: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Denormalized pointer (no FK to avoid circular FK dependency with geo_monitor_batches.schedule_id)
+    last_batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # idle | queued | running | completed | partial_failed | failed | cancelled | skipped_quota | skipped_empty
+    last_status: Mapped[str] = mapped_column(String(24), nullable=False, default="idle")
+    last_error: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
 class GeoMonitorBatch(Base):
     __tablename__ = "geo_monitor_batches"
     __table_args__ = (Index("ix_geo_batches_org_project", "org_id", "project_id"),)
@@ -204,6 +245,13 @@ class GeoMonitorBatch(Base):
     total_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     valid_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    schedule_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("geo_monitor_schedules.id"), nullable=True, index=True
+    )
+    # manual | manual_app | schedule_auto | schedule_manual | post_publish
+    trigger_source: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="manual", server_default="manual"
+    )
     created_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

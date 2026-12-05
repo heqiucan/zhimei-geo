@@ -11,10 +11,13 @@ import {
   Search,
   ShieldAlert,
   Sparkles,
+  Square,
   Upload,
+  X,
 } from 'lucide-react';
 import { api } from '../../../api/client';
 import type {
+  GeoBatchItem,
   GeoObservationItem,
   GeoProject,
   GeoQuestionItem,
@@ -57,10 +60,12 @@ export default function MonitorPage({
   }, [section]);
   const [search, setSearch] = useState('');
   const [selectedQuestionId, setSelectedQuestionId] = useState('');
+  const [batchFilter, setBatchFilter] = useState('');
   const [platformFilter, setPlatformFilter] = useState('');
   const [captureFilter, setCaptureFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [selectedObs, setSelectedObs] = useState<GeoObservationItem | null>(null);
+  const [activeBatch, setActiveBatch] = useState<GeoBatchItem | null>(null);
 
   const [showAddQuestion, setShowAddQuestion] = useState(false);
   const [showCsvImport, setShowCsvImport] = useState(false);
@@ -95,10 +100,11 @@ export default function MonitorPage({
     setLoading(true);
     setError('');
     try {
-      const [summary, qList, obsList] = await Promise.all([
+      const [summary, qList, obsList, batchList] = await Promise.all([
         api.monitorSummary(project.id),
         api.listQuestions(project.id),
         api.listObservations(project.id),
+        api.listBatches(project.id),
       ]);
       setPlatforms(summary.platforms);
       setQuestions(qList);
@@ -108,6 +114,12 @@ export default function MonitorPage({
       if (configured.length) {
         setSelectedPlatforms((prev) => (prev.length ? prev : [configured[0]]));
       }
+      const running = batchList.find((b) => b.status === 'queued' || b.status === 'running') || null;
+      setActiveBatch((prev) => {
+        if (running) return running;
+        if (prev && (prev.status === 'queued' || prev.status === 'running')) return null;
+        return prev;
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载监测数据失败');
     } finally {
@@ -119,7 +131,33 @@ export default function MonitorPage({
     void loadAll();
   }, [loadAll]);
 
+  // Poll active async batch every 2s until finished
+  const activeBatchId = activeBatch?.id || '';
+  const isActiveBatchRunning =
+    activeBatch?.status === 'queued' || activeBatch?.status === 'running';
+
+  useEffect(() => {
+    if (!activeBatchId || !isActiveBatchRunning) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const latest = await api.getBatch(project.id, activeBatchId);
+        setActiveBatch(latest);
+        if (latest.status !== 'queued' && latest.status !== 'running') {
+          notify(
+            `在线监测批次完成：有效 ${latest.valid_count} 条，失败 ${latest.failed_count} 条（失败样本已剔除分母）。`
+          );
+          onQuotaChanged();
+          await loadAll();
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [activeBatchId, isActiveBatchRunning, loadAll, notify, onQuotaChanged, project.id]);
+
   const filteredObs = observations.filter((row) => {
+    if (batchFilter && row.batch_id !== batchFilter) return false;
     if (selectedQuestionId && row.question_id !== selectedQuestionId) return false;
     if (search && !row.question_text.includes(search) && !row.answer_text.includes(search)) return false;
     if (platformFilter && row.platform !== platformFilter) return false;
@@ -207,20 +245,33 @@ export default function MonitorPage({
     setProbing(true);
     setError('');
     try {
-      const res = await api.runOnlineBatch(project.id, {
+      const batch = await api.runOnlineBatchAsync(project.id, {
         platforms: selectedPlatforms,
         question_ids: selectedQuestionId ? [selectedQuestionId] : [],
       });
       setShowProbeConfirm(false);
+      setActiveBatch(batch);
       notify(
-        `在线监测完成：有效 ${res.batch.valid_count} 条，失败 ${res.batch.failed_count} 条（失败样本已剔除分母）。`
+        `已启动后台异步批量探测（批次 ${batch.id}，共 ${batch.total_count} 条采样），页面可自由切换，进度实时更新。`
       );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '发起在线监测失败');
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handleCancelActiveBatch = async () => {
+    if (!activeBatch) return;
+    setError('');
+    try {
+      const updated = await api.cancelBatch(project.id, activeBatch.id);
+      setActiveBatch(updated);
+      notify(`已请求中止批次 ${updated.id}，已完成样本保留。`);
       onQuotaChanged();
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '在线监测执行失败');
-    } finally {
-      setProbing(false);
+      setError(err instanceof Error ? err.message : '取消监测批次失败');
     }
   };
 
@@ -371,7 +422,17 @@ export default function MonitorPage({
   return (
     <>
       {section === 'schedules' ? (
-        <SchedulePanel project={project} questionCount={questions.length} />
+        <SchedulePanel
+          project={project}
+          questions={questions}
+          platforms={platforms}
+          onQuotaChanged={onQuotaChanged}
+          onOpenBatchEvidence={(bid) => {
+            setBatchFilter(bid);
+            setSelectedQuestionId('');
+            onNavigate('monitor_evidence');
+          }}
+        />
       ) : (
         <section className="card">
           <div className="section-head" style={{ marginBottom: section === 'evidence' ? 14 : 0 }}>
@@ -460,6 +521,66 @@ export default function MonitorPage({
           {error && (
             <div className="alert error" role="alert" style={{ marginTop: 14 }}>
               {error}
+            </div>
+          )}
+
+          {activeBatch && (activeBatch.status === 'queued' || activeBatch.status === 'running') && (
+            <div
+              className="alert"
+              style={{
+                marginTop: 14,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <div>
+                  <strong>后台并发批量探测进行中</strong>（批次 <code>{activeBatch.id}</code>） · 已完成{' '}
+                  <strong>
+                    {activeBatch.completed_count ?? activeBatch.valid_count + activeBatch.failed_count} /{' '}
+                    {activeBatch.total_count}
+                  </strong>
+                  （有效 {activeBatch.valid_count} · 失败 {activeBatch.failed_count}）
+                </div>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleCancelActiveBatch()}
+                >
+                  <Square size={12} />
+                  中止探测
+                </button>
+              </div>
+              <div
+                style={{
+                  height: 6,
+                  borderRadius: 999,
+                  background: 'var(--border)',
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    height: '100%',
+                    width: `${
+                      activeBatch.total_count > 0
+                        ? Math.max(
+                            6,
+                            Math.round(
+                              (((activeBatch.completed_count ??
+                                activeBatch.valid_count + activeBatch.failed_count) /
+                                activeBatch.total_count) *
+                                100)
+                            )
+                          )
+                        : 10
+                    }%`,
+                    background: 'var(--accent)',
+                    transition: 'width 0.3s ease',
+                  }}
+                />
+              </div>
             </div>
           )}
         </section>
@@ -643,6 +764,26 @@ export default function MonitorPage({
         </section>
       ) : (
         <section className="card">
+          {batchFilter && (
+            <div
+              className="alert"
+              style={{
+                marginBottom: 14,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <span>
+                当前已按监测批次筛选：<code>{batchFilter}</code>（共 {filteredObs.length} 条记录）
+              </span>
+              <button type="button" className="btn" onClick={() => setBatchFilter('')}>
+                <X size={13} />
+                清除批次筛选
+              </button>
+            </div>
+          )}
           <div className="chip-row" style={{ marginBottom: 14 }}>
             <button
               type="button"
