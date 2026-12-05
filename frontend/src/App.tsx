@@ -89,6 +89,9 @@ export default function App() {
   });
   const [session, setSession] = useState<AuthSession | null>(null);
   const [booting, setBooting] = useState(true);
+  const [bootError, setBootError] = useState('');
+  const [devAutoLogin, setDevAutoLogin] = useState(false);
+  const [dbFallbackNote, setDbFallbackNote] = useState('');
   const [projects, setProjects] = useState<GeoProject[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>(
     initialRoute.projectId || hostParams.projectIdParam
@@ -132,41 +135,72 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (getStoredToken()) {
-      loadWorkspace()
-        .catch(() => {
-          setStoredToken(null);
-          setSession(null);
-        })
-        .finally(() => setBooting(false));
-      return;
-    }
+    let cancelled = false;
 
-    // Only auto-enter fictional showcase when backend explicitly runs in APP_ENV=share_preview.
-    api
-      .health()
-      .then(async (h) => {
-        if (!h.share_preview) return;
-        const guest = await api.shareGuestLogin();
-        setStoredToken(guest.access_token);
-        const [me, list] = await Promise.all([api.me(), api.listProjects()]);
-        setSession(me);
-        setProjects(list);
-        const firstId = list[0]?.id || '';
-        setActiveProjectId((prev) => (prev && list.some((p) => p.id === prev) ? prev : firstId));
-        if (firstId && window.location.hash === '') {
-          setView('overview');
-          writeHash('overview', firstId);
+    const enterWithAutoSession = async (mode: 'share' | 'dev') => {
+      const auth = mode === 'share' ? await api.shareGuestLogin() : await api.devAutoLogin();
+      setStoredToken(auth.access_token);
+      const [me, list] = await Promise.all([api.me(), api.listProjects()]);
+      if (cancelled) return;
+      setSession(me);
+      setProjects(list);
+      const firstId = list[0]?.id || '';
+      setActiveProjectId((prev) => (prev && list.some((p) => p.id === prev) ? prev : firstId));
+      if (firstId && window.location.hash === '') {
+        setView('overview');
+        writeHash('overview', firstId);
+      }
+    };
+
+    const boot = async () => {
+      try {
+        const h = await api.health();
+        if (cancelled) return;
+        setDevAutoLogin(Boolean(h.dev_auto_login));
+        setDbFallbackNote(
+          h.db_mode === 'sqlite_fallback'
+            ? h.db_fallback_reason ||
+                '当前未检测到本机 PostgreSQL，已自动使用本地 SQLite 兜底库（tmp/dev_local_fallback.sqlite3）运行。'
+            : ''
+        );
+
+        if (getStoredToken()) {
+          try {
+            await loadWorkspace();
+            return;
+          } catch {
+            setStoredToken(null);
+            setSession(null);
+          }
         }
-      })
-      .catch(() => {
+
+        if (h.share_preview) {
+          await enterWithAutoSession('share');
+        } else if (h.dev_auto_login) {
+          await enterWithAutoSession('dev');
+        }
+      } catch (err) {
+        if (cancelled) return;
         setStoredToken(null);
         setSession(null);
-      })
-      .finally(() => setBooting(false));
+        setBootError(
+          err instanceof Error
+            ? `后端服务连接失败：${err.message}。请先运行 scripts/start_dev.ps1 启动后端（端口 8020）。`
+            : '无法连接后端服务，请先启动后端（端口 8020）。'
+        );
+      } finally {
+        if (!cancelled) setBooting(false);
+      }
+    };
+
+    void boot();
+    return () => {
+      cancelled = true;
+    };
   }, [loadWorkspace]);
 
   const handleLoginSuccess = (nextSession: AuthSession) => {
+    setBootError('');
     setSession(nextSession);
     void loadWorkspace().then(() => {
       if (!initialRoute.hasExplicitView) {
@@ -192,7 +226,13 @@ export default function App() {
   }
 
   if (!session) {
-    return <LoginPage onSuccess={handleLoginSuccess} />;
+    return (
+      <LoginPage
+        onSuccess={handleLoginSuccess}
+        devAutoLogin={devAutoLogin}
+        backendError={bootError}
+      />
+    );
   }
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || null;
@@ -313,6 +353,32 @@ export default function App() {
         onNavigate={(nextView) => navigate(nextView)}
         onLogout={handleLogout}
       >
+        {dbFallbackNote && (
+          <div
+            className="alert warning"
+            role="status"
+            style={{
+              marginBottom: 14,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 12,
+            }}
+          >
+            <span>
+              <strong>本地兜底库模式：</strong>
+              {dbFallbackNote}（配置 <code>.env</code> 并启动 PostgreSQL 后重启即可切回正式库）
+            </span>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => setDbFallbackNote('')}
+              style={{ flexShrink: 0 }}
+            >
+              知道了
+            </button>
+          </div>
+        )}
         {renderContent()}
       </AppShell>
       <FloatingToast message={toast} onClose={() => setToast('')} />

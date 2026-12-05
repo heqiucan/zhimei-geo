@@ -5,13 +5,29 @@ import type { AuthSession } from '../../api/types';
 
 interface LoginPageProps {
   onSuccess: (session: AuthSession) => void;
+  devAutoLogin?: boolean;
+  backendError?: string;
 }
 
-export default function LoginPage({ onSuccess }: LoginPageProps) {
+export default function LoginPage({ onSuccess, devAutoLogin, backendError }: LoginPageProps) {
   const [email, setEmail] = useState('admin@demo-clinic.local');
   const [password, setPassword] = useState('123456');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const handleDevEnter = async () => {
+    setError('');
+    setSubmitting(true);
+    try {
+      const result = await api.devAutoLogin();
+      setStoredToken(result.access_token);
+      onSuccess({ user: result.user, organization: result.organization });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '免密进入失败，请确认后端服务已启动。');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -40,6 +56,23 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {backendError && (
+            <div className="alert error" role="alert">
+              {backendError}
+            </div>
+          )}
+
+          {devAutoLogin && !backendError && (
+            <button
+              className="btn primary"
+              type="button"
+              disabled={submitting}
+              onClick={() => void handleDevEnter()}
+            >
+              {submitting ? '正在进入工作台...' : '免密直接进入工作台（本地开发模式）'}
+            </button>
+          )}
+
           <div className="field">
             <label htmlFor="login-email">企业邮箱</label>
             <input

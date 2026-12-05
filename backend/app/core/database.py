@@ -32,6 +32,8 @@ def build_engine(database_url: str | None = None) -> Engine:
     connect_args: dict[str, object] = {}
     if url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
+    elif url.startswith("postgresql"):
+        connect_args["connect_timeout"] = 3
     return create_engine(url, pool_pre_ping=True, future=True, connect_args=connect_args)
 
 

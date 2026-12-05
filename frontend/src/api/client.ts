@@ -71,11 +71,21 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   health: () =>
-    request<{ service: string; status: string; stage: string; share_preview?: boolean }>(
-      '/api/health'
-    ),
+    request<{
+      service: string;
+      status: string;
+      stage: string;
+      share_preview?: boolean;
+      dev_auto_login?: boolean;
+      db_mode?: string;
+      db_fallback_reason?: string | null;
+    }>('/api/health'),
   shareGuestLogin: () =>
     request<AuthSession & { access_token: string }>('/api/v1/auth/share-guest', {
+      method: 'POST',
+    }),
+  devAutoLogin: () =>
+    request<AuthSession & { access_token: string }>('/api/v1/auth/dev-session', {
       method: 'POST',
     }),
   login: (email: string, password: string) =>
