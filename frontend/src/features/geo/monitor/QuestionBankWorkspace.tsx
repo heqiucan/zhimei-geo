@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Clock,
   FileSpreadsheet,
-  FolderKanban,
   GitMerge,
   Layers,
   Play,
@@ -28,11 +27,14 @@ import type {
   QuestionPagedResponse,
 } from '../../../api/types';
 import { ScoreRing } from '../../../shared/geoCharts';
-import { ModalDialog } from '../../../shared/geoComponents';
 import { useGeoStore } from '../../../shared/geoStore';
 import type { IntakeMode } from './QuestionIntakeModal';
 import type { ActiveFilterSnapshot, ProbeScopePreset } from './ProbeLaunchModal';
 import QuestionClusterDrawer from './QuestionClusterDrawer';
+import {
+  QuestionBatchCategoryModal,
+  QuestionMergeClusterModal,
+} from './QuestionBatchModals';
 
 type PoolCardKey = 'benchmark' | 'recent' | 'candidate' | 'all_active' | 'archived';
 
@@ -1027,133 +1029,47 @@ export default function QuestionBankWorkspace({
 
       {/* Batch Update Category / Priority / Topic Modal */}
       {showCategoryModal && (
-        <ModalDialog
-          title={`批量调整分类、优先级与专题（已选 ${selectedIds.length} 题）`}
-          subtitle="留空的字段将保持原值不变；支持输入新业务线名称自动扩展分类"
+        <QuestionBatchCategoryModal
+          selectedCount={selectedIds.length}
+          serviceLines={facets?.service_lines || []}
+          catServiceLine={catServiceLine}
+          setCatServiceLine={setCatServiceLine}
+          catIntent={catIntent}
+          setCatIntent={setCatIntent}
+          catPriority={catPriority}
+          setCatPriority={setCatPriority}
+          catBatch={catBatch}
+          setCatBatch={setCatBatch}
+          busyAction={busyAction}
+          onConfirm={() =>
+            runBatchAction('update_category', {
+              service_line: catServiceLine.trim() || undefined,
+              intent: catIntent.trim() || undefined,
+              priority: catPriority || undefined,
+              source_batch: catBatch.trim() ? catBatch.trim() : undefined,
+            })
+          }
           onClose={() => setShowCategoryModal(false)}
-        >
-          <div className="stack">
-            <div className="field">
-              <label>业务线</label>
-              <input
-                list="batch-cat-sl"
-                value={catServiceLine}
-                onChange={(e) => setCatServiceLine(e.target.value)}
-                placeholder="留空不修改，或输入新业务线如：口腔美容"
-              />
-              <datalist id="batch-cat-sl">
-                {(facets?.service_lines || []).map((sl) => (
-                  <option key={sl.name} value={sl.name} />
-                ))}
-              </datalist>
-            </div>
-            <div className="grid-2">
-              <div className="field">
-                <label>意图分类</label>
-                <input
-                  value={catIntent}
-                  onChange={(e) => setCatIntent(e.target.value)}
-                  placeholder="留空不修改，如：价格与费用构成"
-                />
-              </div>
-              <div className="field">
-                <label>优先级</label>
-                <select
-                  value={catPriority}
-                  onChange={(e) => setCatPriority(e.target.value as '' | 'high' | 'medium' | 'low')}
-                >
-                  <option value="">不修改优先级</option>
-                  <option value="high">高优先级</option>
-                  <option value="medium">中优先级</option>
-                  <option value="low">低优先级</option>
-                </select>
-              </div>
-            </div>
-            <div className="field">
-              <label>专题 / 批次标签</label>
-              <input
-                value={catBatch}
-                onChange={(e) => setCatBatch(e.target.value)}
-                placeholder="留空不修改，如：双12热玛吉专项"
-              />
-            </div>
-            <div className="form-actions" style={{ justifyContent: 'flex-end' }}>
-              <button type="button" className="btn" onClick={() => setShowCategoryModal(false)}>
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn primary"
-                disabled={busyAction}
-                onClick={() =>
-                  runBatchAction('update_category', {
-                    service_line: catServiceLine.trim() || undefined,
-                    intent: catIntent.trim() || undefined,
-                    priority: catPriority || undefined,
-                    source_batch: catBatch.trim() ? catBatch.trim() : undefined,
-                  })
-                }
-              >
-                <FolderKanban size={14} />
-                确认批量更新
-              </button>
-            </div>
-          </div>
-        </ModalDialog>
+        />
       )}
 
       {/* Merge Into One Topic Cluster Modal */}
       {showMergeModal && (
-        <ModalDialog
-          title={`合并为同一话题簇（已选 ${selectedIds.length} 题）`}
-          subtitle="选择 1 条作为标准代表问法（负责发给 AI 探测），其余自动折叠为同义变体语料，不重复花钱测"
+        <QuestionMergeClusterModal
+          selectedRows={rows.filter((r) => selectedIds.includes(r.id))}
+          mergeCanonicalId={mergeCanonicalId}
+          setMergeCanonicalId={setMergeCanonicalId}
+          mergeClusterName={mergeClusterName}
+          setMergeClusterName={setMergeClusterName}
+          busyAction={busyAction}
+          onConfirm={() =>
+            runBatchAction('merge_cluster', {
+              canonical_question_id: mergeCanonicalId,
+              cluster_name: mergeClusterName.trim() || undefined,
+            })
+          }
           onClose={() => setShowMergeModal(false)}
-        >
-          <div className="stack">
-            <div className="field">
-              <label>选择主代表问法</label>
-              <select
-                value={mergeCanonicalId}
-                onChange={(e) => setMergeCanonicalId(e.target.value)}
-              >
-                {rows
-                  .filter((r) => selectedIds.includes(r.id))
-                  .map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.text}
-                    </option>
-                  ))}
-              </select>
-            </div>
-            <div className="field">
-              <label>话题簇名称（可选）</label>
-              <input
-                value={mergeClusterName}
-                onChange={(e) => setMergeClusterName(e.target.value)}
-                placeholder="例如：眼部整形 · 双眼皮价格咨询"
-              />
-            </div>
-            <div className="form-actions" style={{ justifyContent: 'flex-end' }}>
-              <button type="button" className="btn" onClick={() => setShowMergeModal(false)}>
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn primary"
-                disabled={busyAction}
-                onClick={() =>
-                  runBatchAction('merge_cluster', {
-                    canonical_question_id: mergeCanonicalId,
-                    cluster_name: mergeClusterName.trim() || undefined,
-                  })
-                }
-              >
-                <GitMerge size={14} />
-                确认合并归簇
-              </button>
-            </div>
-          </div>
-        </ModalDialog>
+        />
       )}
     </div>
   );

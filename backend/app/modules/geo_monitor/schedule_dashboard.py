@@ -296,7 +296,7 @@ def get_schedule_dashboard(
     timeline_events: list[ScheduleTimelineEvent] = []
     for b in batches:
         created = _aware_utc(b.created_at)
-        is_active = b.status in ("queued", "running")
+        is_active = b.status in ("queued", "running", "cancelling")
         if not is_active and (created is None or created < since_3d):
             continue
         local_dt = (created or now_utc).astimezone(sh_tz)
@@ -347,7 +347,7 @@ def get_schedule_dashboard(
 
     # Sort: running/queued first, then chronological by scheduled_at
     def _timeline_sort_key(ev: ScheduleTimelineEvent):
-        active_rank = 0 if ev.status in ("running", "queued") else 1
+        active_rank = 0 if ev.status in ("running", "queued", "cancelling") else 1
         return (active_rank, ev.scheduled_at)
 
     timeline_events.sort(key=_timeline_sort_key)

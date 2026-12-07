@@ -6,10 +6,30 @@ strictly excluded from denominators.
 """
 from __future__ import annotations
 
+import logging
+import random
+import time
+
 import httpx
 
 from backend.app.core.config import get_settings
 from backend.app.infra.probes.base import ProbeResult
+
+logger = logging.getLogger(__name__)
+
+RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+NON_RETRYABLE_429_MARKERS = (
+    "exceeded_current_quota",
+    "insufficient_quota",
+    "quota_exceeded",
+    "account_overdue",
+    "balance",
+    "余额不足",
+    "欠费",
+)
+PROBE_MAX_RETRIES = 2
+PROBE_RETRY_BASE_DELAY_SECONDS = 1.0
+PROBE_RETRY_MAX_DELAY_SECONDS = 8.0
 
 PLATFORM_LABELS = {
     "deepseek": "DeepSeek",
@@ -65,6 +85,83 @@ def _extract_provider_citations(payload: dict) -> list[dict]:
     return citations
 
 
+def _parse_retry_after(header_value: str | None) -> float | None:
+    if not header_value:
+        return None
+    try:
+        seconds = float(header_value.strip())
+    except (TypeError, ValueError):
+        return None
+    if seconds <= 0:
+        return 0.0
+    return min(PROBE_RETRY_MAX_DELAY_SECONDS, seconds)
+
+
+def _is_retryable_http_response(status_code: int, body_text: str) -> bool:
+    if status_code not in RETRYABLE_STATUS_CODES:
+        return False
+    if status_code == 429:
+        lowered = (body_text or "").lower()
+        if any(marker in lowered for marker in NON_RETRYABLE_429_MARKERS):
+            return False
+    return True
+
+
+def _compute_backoff_seconds(attempt: int, retry_after: float | None = None) -> float:
+    if retry_after is not None:
+        return min(PROBE_RETRY_MAX_DELAY_SECONDS, max(0.0, retry_after))
+    base = PROBE_RETRY_BASE_DELAY_SECONDS * (2**attempt)
+    jitter = random.uniform(0.0, 0.35)
+    return min(PROBE_RETRY_MAX_DELAY_SECONDS, base + jitter)
+
+
+def _post_with_retry(
+    endpoint: str,
+    *,
+    headers: dict[str, str],
+    body: dict,
+    platform_label: str,
+    timeout: float = 45.0,
+    max_retries: int | None = None,
+) -> tuple[httpx.Response, int]:
+    retries_allowed = PROBE_MAX_RETRIES if max_retries is None else max(0, max_retries)
+    for attempt in range(retries_allowed + 1):
+        try:
+            resp = httpx.post(endpoint, headers=headers, json=body, timeout=timeout)
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            if attempt < retries_allowed:
+                delay = _compute_backoff_seconds(attempt)
+                logger.warning(
+                    "Probe %s transient error (%s), retrying %d/%d after %.2fs",
+                    platform_label,
+                    type(exc).__name__,
+                    attempt + 1,
+                    retries_allowed,
+                    delay,
+                )
+                time.sleep(delay)
+                continue
+            raise
+
+        if _is_retryable_http_response(resp.status_code, resp.text) and attempt < retries_allowed:
+            retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
+            delay = _compute_backoff_seconds(attempt, retry_after=retry_after)
+            logger.warning(
+                "Probe %s got HTTP %d, retrying %d/%d after %.2fs",
+                platform_label,
+                resp.status_code,
+                attempt + 1,
+                retries_allowed,
+                delay,
+            )
+            time.sleep(delay)
+            continue
+
+        return resp, attempt
+
+    raise RuntimeError("unreachable")
+
+
 def _openai_compatible_probe(
     *,
     platform_id: str,
@@ -101,6 +198,7 @@ def _openai_compatible_probe(
     seen_citation_urls: set[str] = set()
     max_rounds = 3 if support_builtin_tool_loop else 1
     last_payload: dict = {}
+    total_retries = 0
 
     try:
         for _round in range(max_rounds):
@@ -112,7 +210,14 @@ def _openai_compatible_probe(
             if extra_body:
                 body.update(extra_body)
 
-            resp = httpx.post(endpoint, headers=headers, json=body, timeout=45.0)
+            resp, retries_used = _post_with_retry(
+                endpoint,
+                headers=headers,
+                body=body,
+                platform_label=label,
+                timeout=45.0,
+            )
+            total_retries += retries_used
             if resp.status_code >= 400:
                 return ProbeResult(
                     platform=label,
@@ -122,7 +227,11 @@ def _openai_compatible_probe(
                     web_search_enabled=web_search_enabled,
                     error_code=f"HTTP_{resp.status_code}",
                     answer_text=f"{label} 接口返回错误（HTTP {resp.status_code}）。",
-                    raw_payload={"status_code": resp.status_code, "body": resp.text[:500]},
+                    raw_payload={
+                        "status_code": resp.status_code,
+                        "body": resp.text[:500],
+                        **({"retries": total_retries} if total_retries > 0 else {}),
+                    },
                 )
 
             payload = resp.json()
@@ -184,6 +293,7 @@ def _openai_compatible_probe(
                     "id": payload.get("id"),
                     "model": payload.get("model"),
                     "usage": payload.get("usage"),
+                    **({"retries": total_retries} if total_retries > 0 else {}),
                 },
             )
 

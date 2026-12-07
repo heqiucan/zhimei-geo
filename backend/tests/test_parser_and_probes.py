@@ -590,3 +590,101 @@ def test_batch_retry_failed_async_skips_recovered_and_filters(client, seeded_org
     assert ok_obs.status_code == 200
     assert len(ok_obs.json()) == 3
     assert len(q_list) == 3
+
+
+def test_probe_retry_backoff_on_429_502_timeout_and_fail_fast_on_quota_429(monkeypatch):
+    """Transient 429/502/timeout auto-retries with backoff; quota-429 & 404 fail fast."""
+    import httpx
+    from backend.app.infra.probes import providers
+
+    class _FakeSettings:
+        deepseek_api_key = "sk-test"
+        deepseek_base_url = "https://api.deepseek.com"
+        zhipu_api_key = ""
+        zhipu_base_url = ""
+        doubao_api_key = ""
+        doubao_base_url = ""
+        doubao_model = ""
+        doubao_web_search_enabled = False
+        kimi_api_key = ""
+        kimi_base_url = ""
+        kimi_model = ""
+        kimi_web_search_enabled = False
+
+    monkeypatch.setattr(providers, "get_settings", lambda: _FakeSettings())
+    sleeps: list[float] = []
+    monkeypatch.setattr(providers.time, "sleep", lambda s: sleeps.append(s))
+
+    def _make_resp(code: int, payload: dict | str, headers: dict[str, str] | None = None) -> httpx.Response:
+        req = httpx.Request("POST", "https://api.deepseek.com/chat/completions")
+        if isinstance(payload, dict):
+            return httpx.Response(code, json=payload, headers=headers, request=req)
+        return httpx.Response(code, text=payload, headers=headers, request=req)
+
+    # Case A: 429 (with Retry-After: 1.5) -> 502 -> 200 OK
+    seq_a = [
+        _make_resp(429, '{"error": "rate_limit_exceeded"}', headers={"Retry-After": "1.5"}),
+        _make_resp(502, "Bad Gateway"),
+        _make_resp(200, {"id": "ok-1", "model": "deepseek-chat", "choices": [{"message": {"content": "推荐星悦医美"}}]}),
+    ]
+    calls_a = {"n": 0}
+
+    def fake_post_a(*args, **kwargs):
+        idx = calls_a["n"]
+        calls_a["n"] += 1
+        return seq_a[idx]
+
+    monkeypatch.setattr(httpx, "post", fake_post_a)
+    res_a = providers.run_platform_probe(platform_id="deepseek", question_text="上海热玛吉推荐", city="上海")
+    assert res_a.status == "ok"
+    assert calls_a["n"] == 3
+    assert res_a.raw_payload["retries"] == 2
+    assert len(sleeps) == 2
+    assert sleeps[0] == 1.5
+
+    # Case B: ReadTimeout -> 200 OK
+    sleeps.clear()
+    calls_b = {"n": 0}
+
+    def fake_post_b(*args, **kwargs):
+        calls_b["n"] += 1
+        if calls_b["n"] == 1:
+            raise httpx.ReadTimeout("read timed out")
+        return _make_resp(200, {"id": "ok-2", "model": "deepseek-chat", "choices": [{"message": {"content": "正常回答"}}]})
+
+    monkeypatch.setattr(httpx, "post", fake_post_b)
+    res_b = providers.run_platform_probe(platform_id="deepseek", question_text="上海超声炮", city="上海")
+    assert res_b.status == "ok"
+    assert calls_b["n"] == 2
+    assert res_b.raw_payload["retries"] == 1
+    assert len(sleeps) == 1
+
+    # Case C: 429 with exceeded_current_quota_error must fail fast (0 retries, 0 sleeps)
+    sleeps.clear()
+    calls_c = {"n": 0}
+
+    def fake_post_c(*args, **kwargs):
+        calls_c["n"] += 1
+        return _make_resp(429, '{"error": {"type": "exceeded_current_quota_error", "message": "insufficient balance"}}')
+
+    monkeypatch.setattr(httpx, "post", fake_post_c)
+    res_c = providers.run_platform_probe(platform_id="deepseek", question_text="测试", city="上海")
+    assert res_c.status == "failed"
+    assert res_c.error_code == "HTTP_429"
+    assert calls_c["n"] == 1
+    assert sleeps == []
+
+    # Case D: 404 must fail fast (0 retries, 0 sleeps)
+    sleeps.clear()
+    calls_d = {"n": 0}
+
+    def fake_post_d(*args, **kwargs):
+        calls_d["n"] += 1
+        return _make_resp(404, '{"error": {"code": "InvalidEndpointOrModel.NotFound"}}')
+
+    monkeypatch.setattr(httpx, "post", fake_post_d)
+    res_d = providers.run_platform_probe(platform_id="deepseek", question_text="测试", city="上海")
+    assert res_d.status == "failed"
+    assert res_d.error_code == "HTTP_404"
+    assert calls_d["n"] == 1
+    assert sleeps == []

@@ -60,7 +60,7 @@ def _poll_batch_until_done(client, token: str, project_id: str, batch_id: str, t
         )
         assert res.status_code == 200, res.text
         data = res.json()
-        if data["status"] not in ("queued", "running"):
+        if data["status"] not in ("queued", "running", "cancelling"):
             return data
         time.sleep(0.05)
     raise AssertionError(f"Batch {batch_id} did not finish within {timeout}s")
@@ -645,3 +645,111 @@ def test_schedule_dashboard_timeline_health_logs_and_tenant_isolation(client, se
         ).status_code
         == 404
     )
+
+
+def test_db_backed_cross_process_batch_cancellation_and_recovery(client, seeded_orgs, monkeypatch):
+    """DB-persisted 'cancelling' stops workers even without in-memory cancel signal, and recovers cleanly."""
+    token_a = _login(client, "admin_a@test.local", "PassA@123")
+    project_id = _create_project(client, token_a)
+    q_res = client.post(
+        f"/api/v1/geo/projects/{project_id}/monitor/questions",
+        headers=_headers(token_a),
+        json={
+            "items": [
+                {"text": f"上海热玛吉问题 {idx + 1}", "service_line": "抗衰光电", "intent": "recommend"}
+                for idx in range(6)
+            ]
+        },
+    )
+    assert q_res.status_code == 201, q_res.text
+
+    runtime = get_monitor_runtime()
+    monkeypatch.setattr(runtime, "probe_concurrency", 1)
+
+    called = {"count": 0}
+
+    def probe_that_sees_remote_cancel(*, platform_id: str, question_text: str, city: str = ""):
+        called["count"] += 1
+        if called["count"] == 1:
+            # Simulate another worker process persisting 'cancelling' directly to DB
+            # (without touching this process's in-memory _cancelled_batches set).
+            sess = get_session_factory()()
+            try:
+                b = sess.scalar(
+                    select(GeoMonitorBatch).where(
+                        GeoMonitorBatch.project_id == project_id,
+                        GeoMonitorBatch.status == "running",
+                    )
+                )
+                assert b is not None
+                b.status = "cancelling"
+                sess.commit()
+            finally:
+                sess.close()
+        return ProbeResult(
+            platform="智谱清言",
+            capture_mode="api_auto",
+            status="ok",
+            model_version="glm-test",
+            web_search_enabled=True,
+            answer_text="推荐星悦医美，正规医疗机构。",
+        )
+
+    monkeypatch.setattr("backend.app.modules.geo_monitor.service.run_platform_probe", probe_that_sees_remote_cancel)
+
+    start_res = client.post(
+        f"/api/v1/geo/projects/{project_id}/monitor/batches/online/async",
+        headers=_headers(token_a),
+        json={"platforms": ["zhipu"]},
+    )
+    assert start_res.status_code == 202, start_res.text
+    batch_id = start_res.json()["id"]
+
+    finished = _poll_batch_until_done(client, token_a, project_id, batch_id)
+    assert finished["status"] == "cancelled"
+    assert called["count"] < 6  # Stopped remaining probes after DB cancellation
+
+    # Verify cancel_batch API persists 'cancelling' for a running batch (and is idempotent)
+    sess = get_session_factory()()
+    try:
+        running_batch = GeoMonitorBatch(
+            org_id=seeded_orgs["org_a"],
+            project_id=project_id,
+            capture_mode="api_auto",
+            platforms=["zhipu"],
+            question_snapshot=[],
+            status="running",
+            total_count=2,
+            trigger_source="manual",
+        )
+        sess.add(running_batch)
+        sess.commit()
+        running_id = running_batch.id
+    finally:
+        sess.close()
+
+    c1 = client.post(
+        f"/api/v1/geo/projects/{project_id}/monitor/batches/{running_id}/cancel",
+        headers=_headers(token_a),
+    )
+    assert c1.status_code == 200, c1.text
+    assert c1.json()["status"] == "cancelling"
+
+    c2 = client.post(
+        f"/api/v1/geo/projects/{project_id}/monitor/batches/{running_id}/cancel",
+        headers=_headers(token_a),
+    )
+    assert c2.status_code == 200
+    assert c2.json()["status"] == "cancelling"
+
+    # Startup recovery converges stale 'cancelling' batch to 'cancelled' (not partial_failed)
+    recovered = runtime.recover_interrupted_batches()
+    assert recovered >= 1
+    sess = get_session_factory()()
+    try:
+        refreshed = sess.get(GeoMonitorBatch, running_id)
+        assert refreshed is not None
+        assert refreshed.status == "cancelled"
+        assert refreshed.finished_at is not None
+    finally:
+        sess.close()

@@ -246,20 +246,23 @@ class MonitorRuntime:
         try:
             stale = list(
                 session.scalars(
-                    select(GeoMonitorBatch).where(GeoMonitorBatch.status.in_(("queued", "running")))
+                    select(GeoMonitorBatch).where(
+                        GeoMonitorBatch.status.in_(("queued", "running", "cancelling"))
+                    )
                 ).all()
             )
             if not stale:
                 return 0
             now = utc_now()
             for batch in stale:
-                batch.status = "partial_failed"
+                final_status = "cancelled" if batch.status == "cancelling" else "partial_failed"
+                batch.status = final_status
                 batch.finished_at = now
                 if batch.schedule_id:
                     sched = session.get(GeoMonitorSchedule, batch.schedule_id)
                     if sched and sched.last_batch_id == batch.id:
-                        sched.last_status = "partial_failed"
-                        sched.last_error = "服务重启，未完成批次已自动收敛"
+                        sched.last_status = final_status
+                        sched.last_error = "" if final_status == "cancelled" else "服务重启，未完成批次已自动收敛"
             session.commit()
             return len(stale)
         except Exception:
@@ -308,6 +311,17 @@ class MonitorRuntime:
 
     def request_cancel(self, batch_id: str) -> None:
         self._cancelled_batches.add(batch_id)
+
+    def _is_batch_cancelled_in_db(self, batch_id: str) -> bool:
+        """Check cross-process DB cancellation flag so any worker stops promptly."""
+        session = get_session_factory()()
+        try:
+            status_val = session.scalar(
+                select(GeoMonitorBatch.status).where(GeoMonitorBatch.id == batch_id)
+            )
+            return status_val in ("cancelling", "cancelled")
+        finally:
+            session.close()
 
     async def wait_for_batch(self, batch_id: str, timeout: float = 15.0) -> None:
         task = self._tasks.get(batch_id)
@@ -407,7 +421,7 @@ class MonitorRuntime:
                     select(GeoMonitorBatch.id).where(
                         GeoMonitorBatch.org_id == sched.org_id,
                         GeoMonitorBatch.schedule_id == sched.id,
-                        GeoMonitorBatch.status.in_(("queued", "running")),
+                        GeoMonitorBatch.status.in_(("queued", "running", "cancelling")),
                     )
                 )
                 if active_batch is not None:
@@ -547,11 +561,21 @@ class MonitorRuntime:
         probe_sem = asyncio.Semaphore(self.probe_concurrency)
         write_lock = asyncio.Lock()
         quota_exhausted = asyncio.Event()
+        cancelled_event = asyncio.Event()
+        if batch_id in self._cancelled_batches:
+            cancelled_event.set()
         p0_samples: list[dict[str, str]] = []
 
         async def _worker(job: dict[str, str]) -> None:
             async with probe_sem:
-                if batch_id in self._cancelled_batches or quota_exhausted.is_set():
+                if (
+                    batch_id in self._cancelled_batches
+                    or cancelled_event.is_set()
+                    or quota_exhausted.is_set()
+                ):
+                    return
+                if await asyncio.to_thread(self._is_batch_cancelled_in_db, batch_id):
+                    cancelled_event.set()
                     return
                 res = await asyncio.to_thread(
                     _call_platform_probe,
@@ -570,6 +594,8 @@ class MonitorRuntime:
                         is_retry=is_retry,
                         retry_of_obs_id=job.get("retry_of"),
                     )
+                    if outcome.get("cancelled"):
+                        cancelled_event.set()
                     if outcome.get("quota_exhausted"):
                         quota_exhausted.set()
                     if outcome.get("p0_sample"):
@@ -580,7 +606,7 @@ class MonitorRuntime:
             summary = await asyncio.to_thread(
                 self._finalize_batch,
                 batch_id=batch_id,
-                cancelled=(batch_id in self._cancelled_batches),
+                cancelled=(batch_id in self._cancelled_batches or cancelled_event.is_set()),
                 quota_exhausted=quota_exhausted.is_set(),
                 p0_count=len(p0_samples),
                 is_retry=is_retry,
@@ -613,7 +639,7 @@ class MonitorRuntime:
             batch = session.get(GeoMonitorBatch, batch_id)
             if batch is None:
                 return None
-            if batch.status == "cancelled" or batch_id in self._cancelled_batches:
+            if batch.status in ("cancelling", "cancelled") or batch_id in self._cancelled_batches:
                 batch.status = "cancelled"
                 batch.finished_at = utc_now()
                 if batch.schedule_id:
@@ -785,7 +811,11 @@ class MonitorRuntime:
             )
             session.add(obs)
             session.commit()
-            return {"quota_exhausted": quota_exhausted, "p0_sample": p0_sample}
+            return {
+                "quota_exhausted": quota_exhausted,
+                "p0_sample": p0_sample,
+                "cancelled": batch.status in ("cancelling", "cancelled"),
+            }
         finally:
             session.close()
 
@@ -807,7 +837,7 @@ class MonitorRuntime:
             project = session.get(GeoProject, batch.project_id)
             sched = session.get(GeoMonitorSchedule, batch.schedule_id) if batch.schedule_id else None
 
-            if cancelled or batch.status == "cancelled":
+            if cancelled or batch.status in ("cancelling", "cancelled"):
                 final_status = "cancelled"
             elif quota_exhausted or batch.failed_count > 0 or (batch.valid_count + batch.failed_count) < batch.total_count:
                 final_status = "partial_failed"
