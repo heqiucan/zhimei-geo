@@ -22,6 +22,8 @@ from backend.app.infra.probes.providers import available_probe_platforms, run_pl
 from backend.app.modules.geo_monitor.alerts import mask_webhook_url, validate_webhook_url
 from backend.app.modules.geo_monitor.fact_check import build_fast_fact_reviewer, load_approved_project_facts
 from backend.app.modules.geo_monitor.importer import parse_and_classify_import
+from backend.app.modules.geo_monitor.normalizer import analyze_question_text
+from backend.app.modules.geo_monitor.question_service import serialize_question as _serialize_question
 from backend.app.modules.geo_monitor.scheduler import (
     compute_next_run_at,
     get_monitor_runtime,
@@ -117,21 +119,6 @@ def _get_project(db: Session, current: CurrentUser, project_id: str) -> GeoProje
     return project
 
 
-def _serialize_question(q: GeoQuestion) -> QuestionItem:
-    return QuestionItem(
-        id=q.id,
-        project_id=q.project_id,
-        text=q.text,
-        city=q.city,
-        service_line=q.service_line,
-        intent=q.intent,
-        priority=q.priority,
-        source_type=q.source_type,
-        is_active=q.is_active,
-        created_at=q.created_at.isoformat(),
-    )
-
-
 def _serialize_batch(b: GeoMonitorBatch, p0_count: int = 0) -> BatchItem:
     return BatchItem(
         id=b.id,
@@ -165,6 +152,7 @@ def _serialize_schedule(
         question_scope=sched.question_scope,
         service_lines=sched.service_lines,
         intents=sched.intents,
+        source_batches=sched.source_batches,
     )
     platforms = list(sched.platforms or [])
     last_batch_obj: GeoMonitorBatch | None = None
@@ -202,6 +190,7 @@ def _serialize_schedule(
         question_scope=sched.question_scope,
         service_lines=list(sched.service_lines or []),
         intents=list(sched.intents or []),
+        source_batches=list(sched.source_batches or []),
         p0_alert_enabled=sched.p0_alert_enabled,
         p0_alert_webhook_configured=bool(raw_hook),
         p0_alert_webhook_masked=mask_webhook_url(raw_hook) if raw_hook else "",
@@ -297,15 +286,37 @@ def create_questions(
         if not text or text in existing_texts:
             continue
         existing_texts.add(text)
+        info = analyze_question_text(
+            text,
+            project_city=project.city or "",
+            brand_name=project.brand_name or "",
+            clinic_name=project.clinic_name or "",
+            brand_aliases=list(project.brand_aliases or []),
+            doctor_names=list(project.doctor_names or []),
+            competitors=list(project.competitors or []),
+            explicit_service_line=item.service_line.strip() or None,
+            explicit_intent=item.intent.strip() or None,
+            explicit_priority=item.priority,
+        )
+        default_pool = (
+            item.pool
+            if item.pool
+            else ("benchmark" if (item.priority == "high" and info.query_type not in ("cross_city", "noise")) else "candidate")
+        )
         row = GeoQuestion(
             org_id=current.org_id,
             project_id=project.id,
             text=text,
-            city=(item.city or project.city or "").strip(),
-            service_line=item.service_line.strip() or "抗衰光电",
-            intent=item.intent.strip() or "品类与城市找院",
+            city=(item.city or info.detected_city or project.city or "").strip(),
+            service_line=info.service_line,
+            intent=info.intent,
             priority=item.priority,
             source_type=item.source_type,
+            pool=default_pool,
+            query_type=info.query_type,
+            is_canonical=True,
+            normalized_stem=info.normalized_stem,
+            source_batch=item.source_batch.strip()[:80],
         )
         db.add(row)
         created.append(row)
@@ -419,16 +430,35 @@ def import_questions_file(
         )
 
     created_rows: list[GeoQuestion] = []
+    batch_tag = f"导入-{utc_now().strftime('%Y%m%d')}-{(filename or '文本').rsplit('.', 1)[0][:24]}"
     for c in filtered_candidates:
+        info = analyze_question_text(
+            c.text,
+            project_city=project.city or "",
+            brand_name=project.brand_name or "",
+            clinic_name=project.clinic_name or "",
+            brand_aliases=list(project.brand_aliases or []),
+            doctor_names=list(project.doctor_names or []),
+            competitors=list(project.competitors or []),
+            explicit_service_line=c.service_line,
+            explicit_intent=c.intent,
+            explicit_priority=c.priority,
+        )
         row = GeoQuestion(
             org_id=current.org_id,
             project_id=project.id,
             text=c.text,
+            origin_text=c.original_text if c.rewritten else "",
             city=c.city,
             service_line=c.service_line,
             intent=c.intent,
             priority=c.priority,
             source_type="csv",
+            pool="candidate",
+            query_type=info.query_type,
+            is_canonical=True,
+            normalized_stem=info.normalized_stem,
+            source_batch=batch_tag[:80],
         )
         db.add(row)
         created_rows.append(row)
@@ -481,8 +511,10 @@ def deactivate_question(db: Session, current: CurrentUser, project_id: str, ques
     if q is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到对应监测问题。")
     q.is_active = False
+    q.pool = "archived"
+    q.updated_at = utc_now()
     db.commit()
-    return {"id": q.id, "is_active": False}
+    return {"id": q.id, "is_active": False, "pool": "archived"}
 
 
 def preview_fanout(db: Session, current: CurrentUser, project_id: str, payload: FanoutPreviewRequest) -> list[dict]:
@@ -566,6 +598,8 @@ def enqueue_online_batch_async(
     )
     if payload.question_ids:
         q_stmt = q_stmt.where(GeoQuestion.id.in_(payload.question_ids))
+    else:
+        q_stmt = q_stmt.where(GeoQuestion.is_canonical.is_(True))
     questions = list(db.scalars(q_stmt).all())
     if not questions:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请先添加至少一个启用的监测问题。")
@@ -668,7 +702,12 @@ def _get_schedule(db: Session, current: CurrentUser, project_id: str, schedule_i
     return sched
 
 
-def _validate_schedule_scope(question_scope: str, service_lines: list[str], intents: list[str]) -> None:
+def _validate_schedule_scope(
+    question_scope: str,
+    service_lines: list[str],
+    intents: list[str],
+    source_batches: list[str] | None = None,
+) -> None:
     if question_scope == "service_line" and not service_lines:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -678,6 +717,11 @@ def _validate_schedule_scope(question_scope: str, service_lines: list[str], inte
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="按意图筛选题集时，请至少选择一个意图分类。",
+        )
+    if question_scope == "source_batch" and not (source_batches or []):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="按专题/导入批次筛选题集时，请至少选择一个专题批次。",
         )
 
 
@@ -718,7 +762,8 @@ def create_schedule(
     platforms = _normalize_platforms(payload.platforms)
     service_lines = _normalize_string_list(payload.service_lines)
     intents = _normalize_string_list(payload.intents)
-    _validate_schedule_scope(payload.question_scope, service_lines, intents)
+    source_batches = _normalize_string_list(payload.source_batches)
+    _validate_schedule_scope(payload.question_scope, service_lines, intents, source_batches)
 
     try:
         parse_run_time(payload.run_time)
@@ -750,6 +795,7 @@ def create_schedule(
         question_scope=payload.question_scope,
         service_lines=service_lines if payload.question_scope == "service_line" else [],
         intents=intents if payload.question_scope == "intent" else [],
+        source_batches=source_batches if payload.question_scope == "source_batch" else [],
         p0_alert_enabled=payload.p0_alert_enabled,
         p0_alert_webhook=webhook_url,
         reprobe_after_publish=reprobe_after_publish,
@@ -816,7 +862,12 @@ def update_schedule(
         if payload.intents is not None
         else list(sched.intents or [])
     )
-    _validate_schedule_scope(next_scope, next_service_lines, next_intents)
+    next_batches = (
+        _normalize_string_list(payload.source_batches)
+        if payload.source_batches is not None
+        else list(sched.source_batches or [])
+    )
+    _validate_schedule_scope(next_scope, next_service_lines, next_intents, next_batches)
 
     try:
         parse_run_time(next_run_time)
@@ -838,6 +889,7 @@ def update_schedule(
     sched.question_scope = next_scope
     sched.service_lines = next_service_lines if next_scope == "service_line" else []
     sched.intents = next_intents if next_scope == "intent" else []
+    sched.source_batches = next_batches if next_scope == "source_batch" else []
 
     if payload.p0_alert_enabled is not None:
         sched.p0_alert_enabled = payload.p0_alert_enabled
@@ -923,6 +975,7 @@ def run_schedule_now(
         question_scope=sched.question_scope,
         service_lines=sched.service_lines,
         intents=sched.intents,
+        source_batches=sched.source_batches,
     )
     if not questions:
         raise HTTPException(
@@ -1171,6 +1224,8 @@ def run_online_batch(
     )
     if payload.question_ids:
         q_stmt = q_stmt.where(GeoQuestion.id.in_(payload.question_ids))
+    else:
+        q_stmt = q_stmt.where(GeoQuestion.is_canonical.is_(True))
     questions = db.scalars(q_stmt).all()
     if not questions:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请先添加至少一个启用的监测问题。")

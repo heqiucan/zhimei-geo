@@ -1,9 +1,14 @@
-"""Pydantic v2 schemas for GEO question bank & dual-track monitoring (A-line)."""
+"""Pydantic v2 schemas for GEO question bank, governance & dual-track monitoring (A-line)."""
 from __future__ import annotations
 
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+PoolType = Literal["benchmark", "active", "candidate", "archived"]
+ActivePoolType = Literal["benchmark", "active", "candidate"]
+QueryType = Literal["generic", "brand", "competitor", "cross_city", "noise"]
+ScheduleScopeType = Literal["all_active", "high_priority", "benchmark", "service_line", "intent", "source_batch"]
 
 
 class QuestionCreateRequest(BaseModel):
@@ -13,6 +18,8 @@ class QuestionCreateRequest(BaseModel):
     intent: str = Field(default="品类与城市找院", max_length=64)
     priority: Literal["high", "medium", "low"] = "high"
     source_type: Literal["manual", "csv", "fanout"] = "manual"
+    pool: ActivePoolType | None = None
+    source_batch: str = Field(default="", max_length=80)
 
 
 class QuestionBatchCreateRequest(BaseModel):
@@ -53,8 +60,247 @@ class QuestionItem(BaseModel):
     intent: str
     priority: str
     source_type: str
+    pool: str = "candidate"
+    query_type: str = "generic"
+    cluster_id: str | None = None
+    is_canonical: bool = True
+    normalized_stem: str = ""
+    source_batch: str = ""
+    origin_text: str = ""
     is_active: bool
     created_at: str
+    updated_at: str = ""
+
+
+class PlatformStatusBadge(BaseModel):
+    platform: str
+    status: str  # ok | failed | pending
+    mentioned: bool = False
+    cited: bool = False
+    official_cited: bool = False
+    brand_rank: int | None = None
+    rank_delta: int | None = None  # positive = improved rank (e.g. #3 -> #1 => +2)
+    risk_level: str = "none"
+    error_code: str = ""
+    observation_id: str = ""
+    created_at: str = ""
+
+
+class QuestionRowItem(QuestionItem):
+    variant_count: int = 0
+    cluster_name: str = ""
+    valid_obs_count: int = 0
+    failed_obs_count: int = 0
+    p0_count: int = 0
+    visibility_score: int | None = None
+    platform_statuses: list[PlatformStatusBadge] = Field(default_factory=list)
+
+
+class IntentFacetItem(BaseModel):
+    name: str
+    count: int
+
+
+class ServiceLineFacetItem(BaseModel):
+    name: str
+    count: int
+    intents: list[IntentFacetItem] = Field(default_factory=list)
+
+
+class NamedCountItem(BaseModel):
+    name: str
+    count: int
+
+
+class QuestionHealthSummary(BaseModel):
+    cross_city_count: int = 0
+    duplicate_stem_groups: int = 0
+    duplicate_question_count: int = 0
+    noise_count: int = 0
+    competitor_count: int = 0
+
+
+class QuotaSnapshot(BaseModel):
+    monthly_probe_quota: int
+    monthly_probe_used: int
+    remaining: int
+    remaining_pct: float
+
+
+class QuestionFacetsResponse(BaseModel):
+    total_count: int
+    active_count: int
+    benchmark_count: int
+    active_pool_count: int
+    candidate_count: int
+    archived_count: int
+    recent_7d_count: int
+    canonical_active_count: int
+    variant_active_count: int
+    health: QuestionHealthSummary
+    service_lines: list[ServiceLineFacetItem] = Field(default_factory=list)
+    intents: list[NamedCountItem] = Field(default_factory=list)
+    source_batches: list[NamedCountItem] = Field(default_factory=list)
+    query_types: dict[str, int] = Field(default_factory=dict)
+    quota: QuotaSnapshot
+
+
+class QuestionPagedResponse(BaseModel):
+    items: list[QuestionRowItem]
+    total: int
+    page: int
+    page_size: int
+    collapsed_variant_count: int = 0
+
+
+class QuestionClusterDetailResponse(BaseModel):
+    question: QuestionRowItem
+    cluster_id: str | None = None
+    cluster_name: str = ""
+    variants: list[QuestionItem] = Field(default_factory=list)
+    observation_count: int = 0
+    can_edit_text: bool = True
+
+
+class QuestionUpdateRequest(BaseModel):
+    text: str | None = Field(default=None, min_length=2, max_length=300)
+    city: str | None = Field(default=None, max_length=64)
+    service_line: str | None = Field(default=None, max_length=64)
+    intent: str | None = Field(default=None, max_length=64)
+    priority: Literal["high", "medium", "low"] | None = None
+    pool: PoolType | None = None
+    query_type: QueryType | None = None
+    source_batch: str | None = Field(default=None, max_length=80)
+
+
+class QuestionForkRequest(BaseModel):
+    text: str = Field(min_length=2, max_length=300)
+    service_line: str | None = Field(default=None, max_length=64)
+    intent: str | None = Field(default=None, max_length=64)
+    priority: Literal["high", "medium", "low"] | None = None
+    pool: ActivePoolType | None = None
+    source_batch: str | None = Field(default=None, max_length=80)
+    archive_original: bool = True
+
+
+class QuestionBatchActionRequest(BaseModel):
+    question_ids: list[str] = Field(default_factory=list, max_length=2000)
+    action: Literal[
+        "move_pool",
+        "update_category",
+        "merge_cluster",
+        "archive",
+        "restore",
+        "auto_cluster_duplicates",
+    ]
+    pool: ActivePoolType | None = None
+    service_line: str | None = Field(default=None, max_length=64)
+    intent: str | None = Field(default=None, max_length=64)
+    query_type: QueryType | None = None
+    source_batch: str | None = Field(default=None, max_length=80)
+    priority: Literal["high", "medium", "low"] | None = None
+    canonical_question_id: str | None = Field(default=None, max_length=36)
+    cluster_name: str | None = Field(default=None, max_length=120)
+
+
+class QuestionBatchActionResponse(BaseModel):
+    affected_count: int
+    action: str
+    cluster_id: str | None = None
+    message: str
+
+
+class IntakeTriageItem(BaseModel):
+    index: int
+    raw_text: str
+    text: str
+    rewritten: bool = False
+    is_short_seo: bool = False
+    rewrite_suggestion: str = ""
+    city: str = ""
+    service_line: str = "综合医美"
+    intent: str = "品类与城市找院"
+    priority: Literal["high", "medium", "low"] = "medium"
+    query_type: QueryType = "generic"
+    cross_city_name: str = ""
+    matched_entity: str = ""
+    normalized_stem: str = ""
+    action: Literal[
+        "create",
+        "rewrite_create",
+        "attach_variant",
+        "skip_cross_city",
+        "skip_noise",
+        "skip_duplicate",
+    ]
+    matched_question_id: str | None = None
+    matched_question_text: str = ""
+    matched_is_archived: bool = False
+    selected: bool = True
+
+
+class IntakePreviewResponse(BaseModel):
+    filename: str
+    source_type: Literal["manual", "csv", "fanout"]
+    raw_count: int
+    create_count: int
+    attach_variant_count: int
+    warning_count: int
+    blocked_count: int
+    suggested_batch: str
+    default_pool: ActivePoolType
+    items: list[IntakeTriageItem]
+
+
+class IntakeCommitItem(BaseModel):
+    text: str = Field(min_length=2, max_length=300)
+    origin_text: str = Field(default="", max_length=300)
+    city: str = Field(default="", max_length=64)
+    service_line: str = Field(default="", max_length=64)
+    intent: str = Field(default="", max_length=64)
+    priority: Literal["high", "medium", "low"] | None = None
+    query_type: QueryType | None = None
+    action: Literal["create", "attach_variant"] = "create"
+    attach_to_question_id: str | None = Field(default=None, max_length=36)
+
+
+class IntakeCommitRequest(BaseModel):
+    source_type: Literal["manual", "csv", "fanout"] = "manual"
+    target_pool: ActivePoolType = "candidate"
+    source_batch: str = Field(default="", max_length=80)
+    items: list[IntakeCommitItem] = Field(min_length=1, max_length=2000)
+
+
+class IntakeCommitResponse(BaseModel):
+    created_count: int
+    attached_variant_count: int
+    source_batch: str
+    target_pool: str
+    created_ids: list[str] = Field(default_factory=list)
+
+
+class EstimateCostRequest(BaseModel):
+    platforms: list[str] = Field(min_length=1, max_length=6)
+    question_ids: list[str] = Field(default_factory=list, max_length=2000)
+    pool: str | None = None
+    service_line: str | None = None
+    intent: str | None = None
+    source_batch: str | None = None
+    query_type: str | None = None
+    only_canonical: bool = True
+    q: str | None = None
+    recent_days: int | None = None
+
+
+class EstimateCostResponse(BaseModel):
+    question_count: int
+    platform_count: int
+    estimated_probes: int
+    monthly_probe_quota: int
+    monthly_probe_used: int
+    remaining_quota: int
+    will_exceed_quota: bool
+    matched_question_ids: list[str] = Field(default_factory=list)
 
 
 class FanoutPreviewRequest(BaseModel):
@@ -106,6 +352,133 @@ class ObservationItem(BaseModel):
     created_at: str
 
 
+class FailureGroupItem(BaseModel):
+    batch_id: str
+    platform: str
+    error_code: str
+    count: int
+    latest_created_at: str
+
+
+class ObservationsPagedResponse(BaseModel):
+    items: list[ObservationItem]
+    total: int
+    page: int
+    page_size: int
+    valid_total: int
+    failed_total: int
+    failure_groups: list[FailureGroupItem] = Field(default_factory=list)
+
+
+class EvidenceSummaryMetrics(BaseModel):
+    total_observations: int = 0
+    valid_observations: int = 0
+    failed_observations: int = 0
+    official_cited_rate: float | None = None
+    third_party_cited_rate: float | None = None
+    p0_count: int = 0
+    distinct_questions: int = 0
+
+
+class EvidenceMatrixRow(BaseModel):
+    question_id: str
+    question_text: str
+    service_line: str
+    intent: str
+    pool: str
+    query_type: str
+    latest_at: str
+    valid_count: int
+    failed_count: int
+    p0_count: int
+    platforms: dict[str, PlatformStatusBadge] = Field(default_factory=dict)
+
+
+class EvidenceMatrixResponse(BaseModel):
+    items: list[EvidenceMatrixRow]
+    total: int
+    page: int
+    page_size: int
+    failure_groups: list[FailureGroupItem] = Field(default_factory=list)
+    summary: EvidenceSummaryMetrics
+
+
+class QuestionHistoryPlatformPoint(BaseModel):
+    platform: str
+    status: str
+    mentioned: bool = False
+    cited: bool = False
+    official_cited: bool = False
+    brand_rank: int | None = None
+    risk_level: str = "none"
+    error_code: str = ""
+
+
+class QuestionHistoryPoint(BaseModel):
+    batch_id: str
+    date: str
+    label: str
+    created_at: str
+    valid_count: int
+    failed_count: int
+    mention_rate: float | None = None
+    citation_rate: float | None = None
+    official_citation_rate: float | None = None
+    best_rank: int | None = None
+    avg_rank: float | None = None
+    p0_count: int = 0
+    platforms: list[QuestionHistoryPlatformPoint] = Field(default_factory=list)
+
+
+class QuestionHistoryResponse(BaseModel):
+    question_id: str
+    question_text: str
+    service_line: str
+    intent: str
+    total_rounds: int
+    total_valid: int
+    total_failed: int
+    latest_mention_rate: float | None = None
+    latest_citation_rate: float | None = None
+    latest_best_rank: int | None = None
+    mention_delta_pp: float | None = None
+    rank_delta: int | None = None
+    points: list[QuestionHistoryPoint] = Field(default_factory=list)
+
+
+class MonitorOverviewBatchTrend(BaseModel):
+    id: str
+    capture_mode: str
+    created_at: str
+    valid_count: int
+    failed_count: int
+    mention_rate: float | None = None
+    citation_rate: float | None = None
+    p0_count: int = 0
+
+
+class MonitorOverviewResponse(BaseModel):
+    days: int
+    service_line: str = ""
+    intent: str = ""
+    platform: str = ""
+    pool: str = ""
+    question_count: int = 0
+    valid_sample_count: int = 0
+    failed_sample_count: int = 0
+    mention_rate: float | None = None
+    citation_rate: float | None = None
+    official_citation_rate: float | None = None
+    third_party_citation_rate: float | None = None
+    p0_count: int = 0
+    approved_fact_count: int = 0
+    available_service_lines: list[ServiceLineFacetItem] = Field(default_factory=list)
+    available_intents: list[NamedCountItem] = Field(default_factory=list)
+    available_platforms: list[str] = Field(default_factory=list)
+    batch_trends: list[MonitorOverviewBatchTrend] = Field(default_factory=list)
+    observations: list[ObservationItem] = Field(default_factory=list)
+
+
 class BatchItem(BaseModel):
     id: str
     project_id: str
@@ -130,9 +503,10 @@ class ScheduleCreateRequest(BaseModel):
     run_time: str = Field(default="09:00", max_length=5)
     timezone: str = Field(default="Asia/Shanghai", max_length=40)
     platforms: list[str] = Field(min_length=1, max_length=6)
-    question_scope: Literal["all_active", "high_priority", "service_line", "intent"] = "all_active"
+    question_scope: ScheduleScopeType = "all_active"
     service_lines: list[str] = Field(default_factory=list)
     intents: list[str] = Field(default_factory=list)
+    source_batches: list[str] = Field(default_factory=list)
     p0_alert_enabled: bool = True
     p0_alert_webhook: str = Field(default="", max_length=500)
     reprobe_after_publish: bool = False
@@ -146,9 +520,10 @@ class ScheduleUpdateRequest(BaseModel):
     run_time: str | None = Field(default=None, max_length=5)
     timezone: str | None = Field(default=None, max_length=40)
     platforms: list[str] | None = Field(default=None, min_length=1, max_length=6)
-    question_scope: Literal["all_active", "high_priority", "service_line", "intent"] | None = None
+    question_scope: ScheduleScopeType | None = None
     service_lines: list[str] | None = None
     intents: list[str] | None = None
+    source_batches: list[str] | None = None
     p0_alert_enabled: bool | None = None
     p0_alert_webhook: str | None = Field(default=None, max_length=500)
     reprobe_after_publish: bool | None = None
@@ -167,6 +542,7 @@ class ScheduleItem(BaseModel):
     question_scope: str
     service_lines: list[str]
     intents: list[str]
+    source_batches: list[str] = Field(default_factory=list)
     p0_alert_enabled: bool
     p0_alert_webhook_configured: bool
     p0_alert_webhook_masked: str
@@ -193,3 +569,93 @@ class ScheduleRunResponse(BaseModel):
 class BatchRetryResponse(BaseModel):
     batch: BatchItem
     retry_count: int
+
+
+class ScheduleDashboardKpi(BaseModel):
+    running_plans: int
+    total_plans: int
+    paused_plans: int
+    recent_7d_batches: int
+    recent_7d_valid_probes: int
+    recent_7d_failed_probes: int
+    success_rate: float | None
+    pending_anomalies: int
+    recent_7d_p0_count: int
+    monthly_probe_quota: int
+    monthly_probe_used: int
+    remaining_quota: int
+
+
+class ScheduleTimelineEvent(BaseModel):
+    event_id: str
+    schedule_id: str | None
+    schedule_name: str
+    batch_id: str | None = None
+    scheduled_at: str
+    date_key: str
+    run_time: str
+    status: str  # running | queued | completed | partial_failed | failed | cancelled | upcoming
+    platforms: list[str] = Field(default_factory=list)
+    question_count: int = 0
+    completed_count: int = 0
+    total_count: int = 0
+    p0_count: int = 0
+    is_past: bool = False
+
+
+class ScheduleCoverageInfo(BaseModel):
+    project_name: str
+    brand_name: str
+    active_canonical_questions: int
+    benchmark_questions: int
+    competitor_count: int
+    monitored_entities: int
+    configured_platforms: int
+    total_platforms: int
+    platforms: list[dict] = Field(default_factory=list)
+    dimensions: list[str] = Field(default_factory=list)
+    expiring_kb_count: int = 0
+    expired_kb_count: int = 0
+
+
+class ScheduleHealthDimension(BaseModel):
+    key: str
+    label: str
+    weight_pct: int
+    score: float | None
+    detail: str
+
+
+class ScheduleHealthInfo(BaseModel):
+    overall_score: float | None
+    status_label: str
+    dimensions: list[ScheduleHealthDimension] = Field(default_factory=list)
+
+
+class ScheduleExecutionLogItem(BaseModel):
+    batch_id: str
+    schedule_id: str | None
+    schedule_name: str
+    trigger_source: str
+    status: str
+    created_at: str
+    finished_at: str | None
+    duration_seconds: int | None
+    total_count: int
+    valid_count: int
+    failed_count: int
+    p0_count: int
+    p0_question_ids: list[str] = Field(default_factory=list)
+    mention_rate: float | None
+    mention_delta_pp: float | None
+
+
+class ScheduleDashboardResponse(BaseModel):
+    scheduler_enabled: bool
+    poll_seconds: int
+    today_date_key: str
+    kpi: ScheduleDashboardKpi
+    timeline_events: list[ScheduleTimelineEvent] = Field(default_factory=list)
+    coverage: ScheduleCoverageInfo
+    health: ScheduleHealthInfo
+    recent_logs: list[ScheduleExecutionLogItem] = Field(default_factory=list)

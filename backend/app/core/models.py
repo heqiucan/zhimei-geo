@@ -171,9 +171,33 @@ class KnowledgeSourceVersion(Base):
 # ---------------------------------------------------------------------------
 
 
+class GeoQuestionCluster(Base):
+    __tablename__ = "geo_question_clusters"
+    __table_args__ = (Index("ix_geo_clusters_org_project", "org_id", "project_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("cls"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    service_line: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    intent: Mapped[str] = mapped_column(String(64), nullable=False, default="品类与城市找院")
+    # Denormalized pointer (no FK to avoid circular FK dependency with geo_questions.cluster_id)
+    canonical_question_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
 class GeoQuestion(Base):
     __tablename__ = "geo_questions"
-    __table_args__ = (Index("ix_geo_questions_org_project", "org_id", "project_id"),)
+    __table_args__ = (
+        Index("ix_geo_questions_org_project", "org_id", "project_id"),
+        Index("ix_geo_questions_scope", "org_id", "project_id", "is_active", "pool", "service_line", "intent"),
+        Index("ix_geo_questions_stem", "org_id", "project_id", "normalized_stem"),
+        Index("ix_geo_questions_cluster", "org_id", "project_id", "cluster_id"),
+        Index("ix_geo_questions_batch", "org_id", "project_id", "source_batch"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("qst"))
     org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
@@ -184,8 +208,22 @@ class GeoQuestion(Base):
     intent: Mapped[str] = mapped_column(String(64), nullable=False, default="discovery")
     priority: Mapped[str] = mapped_column(String(16), nullable=False, default="medium")  # high | medium | low
     source_type: Mapped[str] = mapped_column(String(24), nullable=False, default="manual")  # manual | csv | fanout
+    # benchmark | active | candidate | archived (invariant: is_active == (pool != 'archived'))
+    pool: Mapped[str] = mapped_column(String(24), nullable=False, default="candidate", server_default="candidate")
+    # generic | brand | competitor | cross_city | noise
+    query_type: Mapped[str] = mapped_column(String(24), nullable=False, default="generic", server_default="generic")
+    cluster_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("geo_question_clusters.id"), nullable=True
+    )
+    is_canonical: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    normalized_stem: Mapped[str] = mapped_column(String(160), nullable=False, default="", server_default="")
+    source_batch: Mapped[str] = mapped_column(String(80), nullable=False, default="", server_default="")
+    origin_text: Mapped[str] = mapped_column(String(300), nullable=False, default="", server_default="")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
 
 
 class GeoMonitorSchedule(Base):
@@ -206,10 +244,11 @@ class GeoMonitorSchedule(Base):
     run_time: Mapped[str] = mapped_column(String(5), nullable=False, default="09:00")
     timezone: Mapped[str] = mapped_column(String(40), nullable=False, default="Asia/Shanghai")
     platforms: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
-    # all_active | high_priority | service_line | intent
+    # all_active | high_priority | benchmark | service_line | intent | source_batch
     question_scope: Mapped[str] = mapped_column(String(24), nullable=False, default="all_active")
     service_lines: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
     intents: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    source_batches: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
     p0_alert_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     p0_alert_webhook: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     reprobe_after_publish: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -259,7 +298,11 @@ class GeoMonitorBatch(Base):
 
 class GeoObservation(Base):
     __tablename__ = "geo_observations"
-    __table_args__ = (Index("ix_geo_obs_batch_platform", "batch_id", "platform"),)
+    __table_args__ = (
+        Index("ix_geo_obs_batch_platform", "batch_id", "platform"),
+        Index("ix_geo_obs_question_platform_latest", "org_id", "question_id", "platform", "created_at"),
+        Index("ix_geo_obs_batch_status_error", "org_id", "batch_id", "status", "platform", "error_code"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("obs"))
     org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False, index=True)

@@ -1,23 +1,47 @@
 """Dual-track monitoring HTTP routes (A-line owned)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
 from backend.app.core.security import CurrentUser, get_current_user, require_roles
-from backend.app.modules.geo_monitor import service
+from backend.app.modules.geo_monitor import (
+    evidence_service,
+    overview_service,
+    question_service,
+    schedule_dashboard,
+    service,
+)
 from backend.app.modules.geo_monitor.schemas import (
     BatchItem,
     BatchRetryResponse,
+    EstimateCostRequest,
+    EstimateCostResponse,
+    EvidenceMatrixResponse,
     FanoutPreviewRequest,
+    IntakeCommitRequest,
+    IntakeCommitResponse,
+    IntakePreviewResponse,
     ManualObservationCreateRequest,
+    MonitorOverviewResponse,
     ObservationItem,
+    ObservationsPagedResponse,
     OnlineBatchCreateRequest,
+    QuestionBatchActionRequest,
+    QuestionBatchActionResponse,
     QuestionBatchCreateRequest,
+    QuestionClusterDetailResponse,
+    QuestionFacetsResponse,
+    QuestionForkRequest,
+    QuestionHistoryResponse,
     QuestionImportFileResponse,
     QuestionItem,
+    QuestionPagedResponse,
+    QuestionRowItem,
+    QuestionUpdateRequest,
     ScheduleCreateRequest,
+    ScheduleDashboardResponse,
     ScheduleItem,
     ScheduleRunResponse,
     ScheduleUpdateRequest,
@@ -35,6 +59,39 @@ def monitor_summary(
     return service.get_monitor_summary(db, current, project_id)
 
 
+@router.get("/overview", response_model=MonitorOverviewResponse)
+def monitor_overview(
+    project_id: str,
+    days: int = Query(default=30),
+    service_line: str | None = Query(default=None),
+    intent: str | None = Query(default=None),
+    platform: str | None = Query(default=None),
+    pool: str | None = Query(default=None),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MonitorOverviewResponse:
+    if days not in (7, 30, 90):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="时间窗口 days 仅支持 7、30 或 90。",
+        )
+    return overview_service.build_monitor_overview(
+        db,
+        current,
+        project_id,
+        days=days,
+        service_line=service_line,
+        intent=intent,
+        platform=platform,
+        pool=pool,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Question Bank Governance, Facets, Pagination, Unified Intake & Clustering
+# ---------------------------------------------------------------------------
+
+
 @router.get("/questions", response_model=list[QuestionItem])
 def list_questions(
     project_id: str,
@@ -42,6 +99,56 @@ def list_questions(
     db: Session = Depends(get_db),
 ) -> list[QuestionItem]:
     return service.list_questions(db, current, project_id)
+
+
+@router.get("/questions/facets", response_model=QuestionFacetsResponse)
+def get_question_facets(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> QuestionFacetsResponse:
+    return question_service.get_question_facets(db, current, project_id)
+
+
+@router.get("/questions/paged", response_model=QuestionPagedResponse)
+def list_questions_paged(
+    project_id: str,
+    pool: str | None = Query(default=None),
+    service_line: str | None = Query(default=None),
+    intent: str | None = Query(default=None),
+    query_type: str | None = Query(default=None),
+    source_batch: str | None = Query(default=None),
+    priority: str | None = Query(default=None),
+    health_filter: str | None = Query(default=None),
+    obs_status: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    only_canonical: bool = Query(default=True),
+    recent_days: int | None = Query(default=None, ge=1, le=365),
+    sort: str = Query(default="smart"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> QuestionPagedResponse:
+    return question_service.list_questions_paged(
+        db,
+        current,
+        project_id,
+        pool=pool,
+        service_line=service_line,
+        intent=intent,
+        query_type=query_type,
+        source_batch=source_batch,
+        priority=priority,
+        health_filter=health_filter,
+        obs_status=obs_status,
+        q=q,
+        only_canonical=only_canonical,
+        recent_days=recent_days,
+        sort=sort,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.post("/questions", response_model=list[QuestionItem], status_code=status.HTTP_201_CREATED)
@@ -85,6 +192,124 @@ async def import_questions_file(
     )
 
 
+@router.post("/questions/intake-preview", response_model=IntakePreviewResponse)
+async def preview_questions_intake(
+    project_id: str,
+    file: UploadFile | None = File(default=None),
+    raw_text: str | None = Form(default=None),
+    source_type: str = Form(default="manual"),
+    rewrite_to_geo: bool = Form(default=False),
+    service_line: str | None = Form(default=None),
+    intent: str | None = Form(default=None),
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> IntakePreviewResponse:
+    raw_bytes = await file.read() if file is not None else None
+    filename = file.filename if file is not None else None
+    return question_service.preview_intake(
+        db,
+        current,
+        project_id,
+        source_type=source_type,
+        filename=filename,
+        raw_bytes=raw_bytes,
+        raw_text=raw_text,
+        rewrite_to_geo=rewrite_to_geo,
+        explicit_service_line=service_line,
+        explicit_intent=intent,
+    )
+
+
+@router.post(
+    "/questions/intake-commit",
+    response_model=IntakeCommitResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def commit_questions_intake(
+    project_id: str,
+    payload: IntakeCommitRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> IntakeCommitResponse:
+    return question_service.commit_intake(db, current, project_id, payload)
+
+
+@router.post("/questions/batch-action", response_model=QuestionBatchActionResponse)
+def batch_action_questions(
+    project_id: str,
+    payload: QuestionBatchActionRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> QuestionBatchActionResponse:
+    return question_service.batch_action_questions(db, current, project_id, payload)
+
+
+@router.get("/questions/{question_id}", response_model=QuestionClusterDetailResponse)
+def get_question_detail(
+    project_id: str,
+    question_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> QuestionClusterDetailResponse:
+    return question_service.get_question_detail(db, current, project_id, question_id)
+
+
+@router.patch("/questions/{question_id}", response_model=QuestionRowItem)
+def update_question(
+    project_id: str,
+    question_id: str,
+    payload: QuestionUpdateRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> QuestionRowItem:
+    return question_service.update_question(db, current, project_id, question_id, payload)
+
+
+@router.post("/questions/{question_id}/fork", response_model=QuestionRowItem, status_code=status.HTTP_201_CREATED)
+def fork_question(
+    project_id: str,
+    question_id: str,
+    payload: QuestionForkRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> QuestionRowItem:
+    return question_service.fork_question(db, current, project_id, question_id, payload)
+
+
+@router.post("/questions/{question_id}/detach-variant", response_model=QuestionRowItem)
+def detach_variant(
+    project_id: str,
+    question_id: str,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> QuestionRowItem:
+    return question_service.detach_cluster_variant(db, current, project_id, question_id)
+
+
+@router.get("/questions/{question_id}/observations", response_model=list[ObservationItem])
+def list_question_observations(
+    project_id: str,
+    question_id: str,
+    limit: int = Query(default=80, ge=1, le=200),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ObservationItem]:
+    return evidence_service.list_question_observations(db, current, project_id, question_id, limit=limit)
+
+
+@router.get("/questions/{question_id}/history", response_model=QuestionHistoryResponse)
+def get_question_history(
+    project_id: str,
+    question_id: str,
+    limit_batches: int = Query(default=30, ge=1, le=100),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> QuestionHistoryResponse:
+    return evidence_service.get_question_history(
+        db, current, project_id, question_id, limit_batches=limit_batches
+    )
+
+
 @router.delete("/questions/{question_id}")
 def delete_question(
     project_id: str,
@@ -103,6 +328,21 @@ def fanout_preview(
     db: Session = Depends(get_db),
 ) -> list[dict]:
     return service.preview_fanout(db, current, project_id, payload)
+
+
+@router.post("/estimate-cost", response_model=EstimateCostResponse)
+def estimate_probe_cost(
+    project_id: str,
+    payload: EstimateCostRequest,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> EstimateCostResponse:
+    return question_service.estimate_probe_cost(db, current, project_id, payload)
+
+
+# ---------------------------------------------------------------------------
+# Batches & Async Probing
+# ---------------------------------------------------------------------------
 
 
 @router.get("/batches", response_model=list[BatchItem])
@@ -168,6 +408,11 @@ async def retry_failed_batch(
     return service.enqueue_batch_retry_failed(db, current, project_id, batch_id)
 
 
+# ---------------------------------------------------------------------------
+# Scheduled Monitoring Plans
+# ---------------------------------------------------------------------------
+
+
 @router.get("/schedules", response_model=list[ScheduleItem])
 def list_schedules(
     project_id: str,
@@ -175,6 +420,15 @@ def list_schedules(
     db: Session = Depends(get_db),
 ) -> list[ScheduleItem]:
     return service.list_schedules(db, current, project_id)
+
+
+@router.get("/schedules/dashboard", response_model=ScheduleDashboardResponse)
+def get_schedule_dashboard(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ScheduleDashboardResponse:
+    return schedule_dashboard.get_schedule_dashboard(db, current, project_id)
 
 
 @router.post("/schedules", response_model=ScheduleItem, status_code=status.HTTP_201_CREATED)
@@ -233,6 +487,11 @@ def list_schedule_batches(
     return service.list_schedule_batches(db, current, project_id, schedule_id, limit=limit)
 
 
+# ---------------------------------------------------------------------------
+# Observations, Paged Evidence & Multi-Platform Comparison Matrix
+# ---------------------------------------------------------------------------
+
+
 @router.get("/observations", response_model=list[ObservationItem])
 def list_observations(
     project_id: str,
@@ -255,6 +514,82 @@ def list_observations(
         risk_level=risk_level,
         status_filter=status_filter,
         mentioned=mentioned,
+    )
+
+
+@router.get("/observations/paged", response_model=ObservationsPagedResponse)
+def list_observations_paged(
+    project_id: str,
+    batch_id: str | None = Query(default=None),
+    platform: str | None = Query(default=None),
+    capture_mode: str | None = Query(default=None),
+    risk_level: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    mentioned: bool | None = Query(default=None),
+    question_id: str | None = Query(default=None),
+    service_line: str | None = Query(default=None),
+    intent: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    exclude_failed: bool = Query(default=False),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ObservationsPagedResponse:
+    return evidence_service.list_observations_paged(
+        db,
+        current,
+        project_id,
+        batch_id=batch_id,
+        platform=platform,
+        capture_mode=capture_mode,
+        risk_level=risk_level,
+        status_filter=status_filter,
+        mentioned=mentioned,
+        question_id=question_id,
+        service_line=service_line,
+        intent=intent,
+        q=q,
+        exclude_failed=exclude_failed,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/observations/matrix", response_model=EvidenceMatrixResponse)
+def list_evidence_matrix(
+    project_id: str,
+    batch_id: str | None = Query(default=None),
+    platform: str | None = Query(default=None),
+    capture_mode: str | None = Query(default=None),
+    risk_level: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    question_id: str | None = Query(default=None),
+    service_line: str | None = Query(default=None),
+    intent: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    include_only_failed_questions: bool = Query(default=False),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> EvidenceMatrixResponse:
+    return evidence_service.list_evidence_matrix(
+        db,
+        current,
+        project_id,
+        batch_id=batch_id,
+        platform=platform,
+        capture_mode=capture_mode,
+        risk_level=risk_level,
+        status_filter=status_filter,
+        question_id=question_id,
+        service_line=service_line,
+        intent=intent,
+        q=q,
+        include_only_failed_questions=include_only_failed_questions,
+        page=page,
+        page_size=page_size,
     )
 
 

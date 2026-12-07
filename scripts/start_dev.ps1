@@ -1,6 +1,7 @@
 ﻿param(
     [int]$Port = 8020,
     [switch]$BuildFrontend,
+    [switch]$RestartIfRunning,
     [switch]$OpenBrowser
 )
 $ErrorActionPreference = 'Stop'
@@ -21,24 +22,56 @@ if (-not (Test-Path -LiteralPath $envFile)) {
     exit 1
 }
 
-if (-not $BuildFrontend) {
-    try {
-        $health = Invoke-RestMethod -Uri $healthUrl -TimeoutSec 2 -ErrorAction Stop
-        if ($health.service -eq 'zhimei-geo') {
-            Write-Host "检测到智媒 GEO 服务已在 $baseUrl 运行。" -ForegroundColor Green
-            if ($OpenBrowser) {
-                Write-Host '正在为您打开浏览器...' -ForegroundColor Cyan
-                Start-Process $baseUrl
+$isRunning = $false
+try {
+    $health = Invoke-RestMethod -Uri $healthUrl -TimeoutSec 2 -ErrorAction Stop
+    if ($health.service -eq 'zhimei-geo') {
+        $isRunning = $true
+    }
+} catch {
+    # 服务未在运行，继续正常启动
+}
+
+if ($isRunning -and -not $BuildFrontend -and -not $RestartIfRunning) {
+    Write-Host "检测到智媒 GEO 服务已在 $baseUrl 运行。" -ForegroundColor Green
+    if ($OpenBrowser) {
+        Write-Host '正在为您打开浏览器...' -ForegroundColor Cyan
+        Start-Process $baseUrl
+    }
+    exit 0
+}
+
+if ($isRunning -and ($BuildFrontend -or $RestartIfRunning)) {
+    Write-Host "检测到旧版智媒 GEO 服务仍在端口 $Port 运行，正在重启为最新版本..." -ForegroundColor Yellow
+    $conns = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    if ($conns) {
+        $pids = $conns | Select-Object -ExpandProperty OwningProcess -Unique
+        foreach ($procId in $pids) {
+            if ($procId -gt 0) {
+                Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
             }
-            exit 0
         }
-    } catch {
-        # 服务未在运行，继续正常启动
+        Start-Sleep -Milliseconds 800
     }
 }
 
-if ($BuildFrontend -or -not (Test-Path -LiteralPath $distIndex)) {
-    Write-Host '正在构建前端页面...' -ForegroundColor Cyan
+$needsBuild = $BuildFrontend -or -not (Test-Path -LiteralPath $distIndex)
+if (-not $needsBuild) {
+    $distTime = (Get-Item -LiteralPath $distIndex).LastWriteTimeUtc
+    $srcDir = Join-Path $root 'frontend/src'
+    if (Test-Path -LiteralPath $srcDir) {
+        $newerSrc = Get-ChildItem -LiteralPath $srcDir -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTimeUtc -gt $distTime } |
+            Select-Object -First 1
+        if ($newerSrc) {
+            Write-Host "检测到前端源码有更新（$($newerSrc.Name)），将自动重新构建..." -ForegroundColor Cyan
+            $needsBuild = $true
+        }
+    }
+}
+
+if ($needsBuild) {
+    Write-Host '正在构建最新前端页面...' -ForegroundColor Cyan
     Push-Location (Join-Path $root 'frontend')
     try {
         npm.cmd run build

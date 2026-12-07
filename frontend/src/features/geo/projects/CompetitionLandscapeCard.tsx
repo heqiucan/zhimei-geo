@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, HelpCircle } from 'lucide-react';
 import type { BatchTrendItem, GeoObservationItem, GeoProject } from '../../../api/types';
 
 interface CompetitionLandscapeCardProps {
@@ -11,6 +11,7 @@ interface CompetitionLandscapeCardProps {
   onChangePlatform: (platform: string) => void;
   isDemoData: boolean;
   onInspectSamples: (platform: string) => void;
+  onInspectEntity?: (entityName: string, isBrand: boolean, platform: string) => void;
 }
 
 interface CompetitionRow {
@@ -24,6 +25,14 @@ interface CompetitionRow {
   hitCount: number;
 }
 
+const ENTITY_BADGE_STYLES = [
+  { bg: 'rgba(118, 82, 232, 0.14)', fg: '#6D4AFF' },
+  { bg: 'rgba(16, 185, 129, 0.14)', fg: '#059669' },
+  { bg: 'rgba(56, 189, 248, 0.16)', fg: '#0284C7' },
+  { bg: 'rgba(244, 63, 94, 0.13)', fg: '#E11D48' },
+  { bg: 'rgba(245, 158, 11, 0.15)', fg: '#D97706' },
+];
+
 export default function CompetitionLandscapeCard({
   project,
   batches,
@@ -33,6 +42,7 @@ export default function CompetitionLandscapeCard({
   onChangePlatform,
   isDemoData,
   onInspectSamples,
+  onInspectEntity,
 }: CompetitionLandscapeCardProps) {
   const platformValidObs = useMemo(() => {
     return observations.filter((o) => {
@@ -166,17 +176,20 @@ export default function CompetitionLandscapeCard({
   }, [platformValidObs.length, orderedBatchIds.ids.length, isDemoData]);
 
   return (
-    <section className="ga-scope ga-card">
-      {/* 1. Module Header */}
-      <div className="ga-header">
-        <div>
-          <h3 className="ga-title">竞争格局对比</h3>
-          <p className="ga-subtitle">
-            对比品牌与竞争机构在不同 AI 平台下的可见度及竞争表现
-          </p>
+    <section className="ga-scope ov-card">
+      {/* 1. Module Header (Image 1 Recent Transactions style) */}
+      <div className="ov-card-head">
+        <div className="ov-card-title-wrap">
+          <h3 className="ov-card-title">竞争格局对比</h3>
+          <span
+            className="metric-help-tip"
+            title="对比本院与竞品在所选 AI 平台下的可见度、较上期变化及推荐位次；点击机构名或样本数可直达回答证据"
+          >
+            <HelpCircle size={13} />
+          </span>
         </div>
 
-        <div className="ga-controls">
+        <div className="ga-controls" style={{ gap: 6 }}>
           <span className="ga-status-tag">
             <span className={`ga-status-dot ${statusBadge.tone}`} />
             {statusBadge.label}
@@ -190,6 +203,7 @@ export default function CompetitionLandscapeCard({
                 role="tab"
                 aria-selected={selectedPlatform === p}
                 className={`ga-seg-btn ${selectedPlatform === p ? 'active' : ''}`}
+                style={{ padding: '3px 8px', fontSize: 11.5 }}
                 onClick={() => onChangePlatform(p)}
               >
                 {p}
@@ -201,9 +215,9 @@ export default function CompetitionLandscapeCard({
 
       {/* 2. Competition Table or Clean Empty State */}
       {rows.length === 0 ? (
-        <div className="ga-empty-box">
+        <div className="ga-empty-box" style={{ flex: 1, justifyContent: 'center' }}>
           <strong>暂无有效样本</strong>
-          <span style={{ fontSize: 13 }}>
+          <span style={{ fontSize: 12.5 }}>
             {selectedPlatform === '全平台'
               ? '当前时间周期内暂无有效监测样本，请先在「问题监测」执行探测或导入 C 端真实回答。'
               : `「${selectedPlatform}」在当前时间周期内暂无有效监测样本（失败样本已剔除分母）。`}
@@ -220,86 +234,104 @@ export default function CompetitionLandscapeCard({
         </div>
       ) : (
         <>
-          <div className="ga-table-wrap">
-            <table className="ga-table">
+          <div className="ov-table-wrap">
+            <table className="ov-table">
               <thead>
                 <tr>
-                  <th className="ga-col-left" style={{ width: 64 }}>排名</th>
-                  <th className="ga-col-left" style={{ minWidth: 200 }}>品牌 / 机构</th>
-                  <th className="ga-col-num" style={{ minWidth: 185 }}>AI 可见度</th>
-                  <th className="ga-col-num" style={{ width: 108 }}>较上期</th>
-                  <th className="ga-col-num" style={{ width: 100 }}>首推占比</th>
-                  <th className="ga-col-num" style={{ width: 100 }}>前 3 占比</th>
-                  <th className="ga-col-num" style={{ width: 104 }}>命中样本</th>
+                  <th>品牌 / 机构</th>
+                  <th>AI 可见度</th>
+                  <th>较上期</th>
+                  <th>首推占比</th>
+                  <th>前 3 占比</th>
+                  <th>命中样本</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => {
-                  const deltaClass =
+                {rows.map((row, idx) => {
+                  const badgeStyle = row.isBrand
+                    ? ENTITY_BADGE_STYLES[0]
+                    : ENTITY_BADGE_STYLES[(idx % (ENTITY_BADGE_STYLES.length - 1)) + 1];
+                  const initial = row.isBrand ? '本' : (row.name.trim()[0] || '竞');
+                  const deltaTone =
                     row.deltaPp === null
-                      ? 'ga-delta-flat'
+                      ? 'neutral'
                       : row.deltaPp > 0
-                        ? 'ga-delta-up'
+                        ? 'up'
                         : row.deltaPp < 0
-                          ? 'ga-delta-down'
-                          : 'ga-delta-flat';
+                          ? 'down'
+                          : 'neutral';
                   return (
                     <tr key={row.name} className={row.isBrand ? 'is-brand' : ''}>
-                      <td className="ga-col-left">
-                        <span className={`ga-rank-num ${row.rank === 1 ? 'top' : ''}`}>
-                          {row.rank}
-                        </span>
-                      </td>
-                      <td className="ga-col-left">
-                        <div className="ga-brand-cell">
-                          <span style={{ fontWeight: row.isBrand ? 600 : 500 }}>{row.name}</span>
-                          {row.isBrand && <span className="ga-brand-pill">当前品牌</span>}
-                        </div>
-                      </td>
-                      <td className="ga-col-num">
-                        <div className="ga-vis-cell">
-                          <div className="ga-vis-track" aria-hidden="true">
-                            <span
-                              className={`ga-vis-fill ${row.isBrand ? '' : 'comp'}`}
-                              style={{ width: `${Math.max(0, Math.min(100, row.visibilityPct))}%` }}
-                            />
-                          </div>
-                          <span className={`ga-vis-pct ${row.visibilityPct === 0 ? 'zero' : ''}`}>
-                            {row.visibilityPct}%
+                      <td>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <span
+                            className="ov-entity-badge"
+                            style={{ background: badgeStyle.bg, color: badgeStyle.fg }}
+                            title={`当前排名第 ${row.rank} 名`}
+                          >
+                            {initial}
                           </span>
+                          <button
+                            type="button"
+                            className="ga-sample-btn"
+                            style={{
+                              padding: '1px 3px',
+                              border: 'none',
+                              background: 'transparent',
+                              fontWeight: row.isBrand ? 600 : 500,
+                              color: 'var(--text)',
+                            }}
+                            title={`点击带筛选查看「${row.name}」对应回答与信源记录`}
+                            onClick={() =>
+                              onInspectEntity
+                                ? onInspectEntity(row.name, row.isBrand, selectedPlatform)
+                                : onInspectSamples(selectedPlatform)
+                            }
+                          >
+                            <span>{row.name}</span>
+                            <ArrowUpRight size={12} style={{ opacity: 0.55 }} />
+                          </button>
+                          {row.isBrand && <span className="ga-brand-pill">本院</span>}
                         </div>
                       </td>
-                      <td className="ga-col-num">
-                        <span className={deltaClass}>
+                      <td>
+                        <strong style={{ color: row.isBrand ? '#7652E8' : 'var(--text)' }}>
+                          {row.visibilityPct}%
+                        </strong>
+                      </td>
+                      <td>
+                        <span className={`ov-delta-chip ${deltaTone}`}>
                           {row.deltaPp === null
                             ? '—'
                             : `${row.deltaPp > 0 ? '+' : ''}${row.deltaPp}pp`}
                         </span>
                       </td>
                       <td
-                        className="ga-col-num"
                         style={{
-                          color: row.firstPickPct === null ? 'var(--ga-muted)' : 'var(--ga-text)',
+                          color: row.firstPickPct === null ? 'var(--text-muted)' : 'var(--text)',
                           fontWeight: row.firstPickPct !== null && row.firstPickPct > 0 ? 600 : 400,
                         }}
                       >
                         {row.firstPickPct === null ? '—' : `${row.firstPickPct}%`}
                       </td>
                       <td
-                        className="ga-col-num"
                         style={{
-                          color: row.top3Pct === null ? 'var(--ga-muted)' : 'var(--ga-text)',
+                          color: row.top3Pct === null ? 'var(--text-muted)' : 'var(--text)',
                           fontWeight: row.top3Pct !== null && row.top3Pct > 0 ? 600 : 400,
                         }}
                       >
                         {row.top3Pct === null ? '—' : `${row.top3Pct}%`}
                       </td>
-                      <td className="ga-col-num">
+                      <td>
                         <button
                           type="button"
                           className="ga-sample-btn"
-                          title="前往问题监测查看对应采样证据"
-                          onClick={() => onInspectSamples(selectedPlatform)}
+                          title={`前往回答与信源记录查看「${row.name}」命中样本`}
+                          onClick={() =>
+                            onInspectEntity
+                              ? onInspectEntity(row.name, row.isBrand, selectedPlatform)
+                              : onInspectSamples(selectedPlatform)
+                          }
                         >
                           <span>{row.hitCount}</span>
                           <ArrowUpRight size={12} style={{ opacity: 0.65 }} />
@@ -312,17 +344,11 @@ export default function CompetitionLandscapeCard({
             </table>
           </div>
 
-          <div className="ga-table-foot">
-            <span>
-              当前统计口径：{selectedPlatform} · 共 {platformValidObs.length} 条有效样本（{orderedBatchIds.ids.length} 个批次）
-            </span>
-            <span>
-              {rows.some((r) => r.firstPickPct !== null)
-                ? orderedBatchIds.ids.length < 2
-                  ? '首推 / 前 3 占比已按回答真实推荐位次计算；较上期（pp）需至少 2 个有效批次'
-                  : '首推 / 前 3 占比基于回答编号列表与出场顺位真实解析（负面否定语境不计入推荐位次）'
-                : '当前历史样本未含位次字段（仅显示 — 不虚构）；发起新监测或导入新回答后自动计算首推 / 前 3 占比'}
-            </span>
+          <div className="ov-table-footer-link">
+            <button type="button" onClick={() => onInspectSamples(selectedPlatform)}>
+              <span>查看全部回答证据（{platformValidObs.length} 条有效样本）</span>
+              <ArrowRight size={13} />
+            </button>
           </div>
         </>
       )}

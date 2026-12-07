@@ -17,17 +17,21 @@ import {
 } from 'lucide-react';
 import { api } from '../../../api/client';
 import type {
-  GeoObservationItem,
   GeoProject,
   KnowledgeListResponse,
+  MonitorOverviewResponse,
   MonitorSummaryResponse,
   ReportSummaryResponse,
   WorkflowStatusResponse,
 } from '../../../api/types';
 import type { GeoTab } from '../../../app/navigation';
 import { ScoreRing } from '../../../shared/geoCharts';
+import { setPendingEvidenceFilter } from '../monitor/evidenceNavState';
 import BrandVisibilityTrendCard, { type DateRangeDays } from './BrandVisibilityTrendCard';
+import CitationSourceDonutCard from './CitationSourceDonutCard';
 import CompetitionLandscapeCard from './CompetitionLandscapeCard';
+import PlatformPerformanceCard from './PlatformPerformanceCard';
+import './overview-dashboard.css';
 
 interface ProjectOverviewPageProps {
   project: GeoProject;
@@ -42,29 +46,32 @@ export default function ProjectOverviewPage({
   const [monitor, setMonitor] = useState<MonitorSummaryResponse | null>(null);
   const [report, setReport] = useState<ReportSummaryResponse | null>(null);
   const [workflow, setWorkflow] = useState<WorkflowStatusResponse | null>(null);
-  const [observations, setObservations] = useState<GeoObservationItem[]>([]);
+  const [overview, setOverview] = useState<MonitorOverviewResponse | null>(null);
 
   const [dateRangeDays, setDateRangeDays] = useState<DateRangeDays>(30);
   const [selectedPlatform, setSelectedPlatform] = useState('全平台');
-  const [selectedTopic, setSelectedTopic] = useState('全部医美话题');
+  const [selectedServiceLine, setSelectedServiceLine] = useState('');
+  const [selectedIntent, setSelectedIntent] = useState('');
   const [showMeta, setShowMeta] = useState(false);
 
+  // Static workspace metadata (loaded once per project)
   useEffect(() => {
     let active = true;
+    setSelectedServiceLine('');
+    setSelectedIntent('');
+    setSelectedPlatform('全平台');
     Promise.all([
       api.listKnowledgeSources(project.id),
       api.monitorSummary(project.id),
       api.reportSummary(project.id),
       api.workflowStatus(project.id),
-      api.listObservations(project.id),
     ])
-      .then(([k, m, r, w, obs]) => {
+      .then(([k, m, r, w]) => {
         if (!active) return;
         setKb(k);
         setMonitor(m);
         setReport(r);
         setWorkflow(w);
-        setObservations(obs);
       })
       .catch(() => {});
     return () => {
@@ -72,34 +79,53 @@ export default function ProjectOverviewPage({
     };
   }, [project.id]);
 
+  // Server-side multi-dimensional overview aggregation (days + service_line + intent)
+  useEffect(() => {
+    let active = true;
+    api
+      .getMonitorOverview(project.id, {
+        days: dateRangeDays,
+        service_line: selectedServiceLine || undefined,
+        intent: selectedIntent || undefined,
+      })
+      .then((res) => {
+        if (!active) return;
+        setOverview(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [project.id, dateRangeDays, selectedServiceLine, selectedIntent]);
+
   const isDemoData =
     project.clinic_name.includes('虚构') ||
     project.clinic_name.includes('演示') ||
     project.brand_name.includes('演示');
 
-  // Filter real batches and observations by the single global time selector (7 / 30 / 90 days)
-  const rangedObservations = useMemo(() => {
-    const cutoff = Date.now() - dateRangeDays * 24 * 60 * 60 * 1000;
-    return observations.filter((o) => {
-      const ts = new Date(o.created_at).getTime();
-      return Number.isNaN(ts) || ts >= cutoff;
-    });
-  }, [observations, dateRangeDays]);
+  const rangedObservations = useMemo(() => overview?.observations || [], [overview]);
+  const rangedBatches = useMemo(() => overview?.batch_trends || [], [overview]);
 
-  const rangedBatches = useMemo(() => {
-    const cutoff = Date.now() - dateRangeDays * 24 * 60 * 60 * 1000;
-    return (report?.batch_trends || []).filter((b) => {
-      const ts = new Date(b.created_at).getTime();
-      return Number.isNaN(ts) || ts >= cutoff;
-    });
-  }, [report, dateRangeDays]);
+  const serviceLineOptions = useMemo(
+    () => overview?.available_service_lines || [],
+    [overview]
+  );
+
+  const intentOptions = useMemo(() => {
+    if (!overview) return [];
+    if (selectedServiceLine) {
+      const matched = overview.available_service_lines.find((s) => s.name === selectedServiceLine);
+      return matched ? matched.intents : [];
+    }
+    return overview.available_intents;
+  }, [overview, selectedServiceLine]);
 
   const platformNames = useMemo(() => {
     const defaults = ['DeepSeek', '智谱清言', '豆包', 'Kimi'];
-    const observed = rangedObservations.map((o) => o.platform);
+    const observed = overview?.available_platforms || [];
     const merged = Array.from(new Set([...defaults, ...observed]));
     return ['全平台', ...merged];
-  }, [rangedObservations]);
+  }, [overview]);
 
   const scopedValidObs = useMemo(
     () =>
@@ -111,7 +137,7 @@ export default function ProjectOverviewPage({
     [rangedObservations, selectedPlatform]
   );
 
-  const questionCount = monitor?.question_count || 0;
+  const questionCount = overview ? overview.question_count : monitor?.question_count || 0;
   const effectiveSamples = scopedValidObs.length;
   const effectiveMentionRate =
     effectiveSamples > 0
@@ -262,17 +288,17 @@ export default function ProjectOverviewPage({
   ];
 
   return (
-    <>
-      {/* Top Unified Header + Single Global Filter Bar + State-Driven CTA */}
-      <section className="card">
-        <div className="section-head">
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+    <div className="ov-root">
+      {/* 0. Retained Top Header + Filter Bar + Score CTA (compact, Image 2 style) */}
+      <section className="ov-top-card">
+        <div className="ov-top-row">
+          <div className="ov-top-left">
+            <div className="ov-title-line">
               <h2>品牌可见度总览</h2>
               <button
                 type="button"
                 className="btn"
-                style={{ padding: '4px 10px', fontSize: 12 }}
+                style={{ padding: '3px 9px', fontSize: 12 }}
                 aria-expanded={showMeta}
                 onClick={() => setShowMeta((v) => !v)}
               >
@@ -289,7 +315,7 @@ export default function ProjectOverviewPage({
               )}
             </div>
 
-            <div className="filter-bar" style={{ marginTop: 12 }}>
+            <div className="ov-filter-row">
               <div className="ga-scope">
                 <div className="ga-segmented" role="group" aria-label="全局统计时间范围">
                   {([7, 30, 90] as DateRangeDays[]).map((days) => (
@@ -320,31 +346,58 @@ export default function ProjectOverviewPage({
 
               <select
                 className="filter-select"
-                aria-label="按医美话题筛选"
-                value={selectedTopic}
-                onChange={(e) => setSelectedTopic(e.target.value)}
+                aria-label="按业务线筛选"
+                value={selectedServiceLine}
+                onChange={(e) => {
+                  setSelectedServiceLine(e.target.value);
+                  setSelectedIntent('');
+                }}
               >
-                <option value="全部医美话题">全部医美话题</option>
-                <option value="热玛吉抗衰">热玛吉抗衰</option>
-                <option value="资质核验">机构/医生资质核验</option>
-                <option value="术式对比">光电术式客观对比</option>
+                <option value="">全部科室 / 业务线</option>
+                {serviceLineOptions.map((sl) => (
+                  <option key={sl.name} value={sl.name}>
+                    {sl.name} ({sl.count})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                className="filter-select"
+                aria-label="按意图筛选"
+                value={selectedIntent}
+                onChange={(e) => setSelectedIntent(e.target.value)}
+              >
+                <option value="">全部用户意图</option>
+                {intentOptions.map((it) => (
+                  <option key={it.name} value={it.name}>
+                    {it.name} ({it.count})
+                  </option>
+                ))}
               </select>
             </div>
           </div>
 
-          <div className="score-cta-box">
-            <ScoreRing score={healthScore} size={54} stroke={5} />
+          <div className="ov-score-cta">
+            <ScoreRing score={healthScore} size={46} stroke={4.5} />
             <div>
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--text-muted)' }}>
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: 11.5,
+                  color: 'var(--text-muted)',
+                }}
+              >
                 <span>AI 可见度体检总分</span>
                 <span
                   className="metric-help-tip"
                   title="综合口径：品牌提及率 × 55% + 来源引用率 × 30% + 已审核权威事实加分 15% - 高风险误述扣分（无有效样本时显示待评估）"
                 >
-                  <HelpCircle size={13} />
+                  <HelpCircle size={12} />
                 </span>
               </div>
-              <div style={{ fontSize: 13, fontWeight: 600, marginTop: 2 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, marginTop: 1 }}>
                 {primaryAction.hint}
               </div>
             </div>
@@ -353,14 +406,14 @@ export default function ProjectOverviewPage({
               className="btn primary"
               onClick={() => onNavigate(primaryAction.tab)}
             >
-              <Sparkles size={15} />
+              <Sparkles size={14} />
               {primaryAction.label}
             </button>
           </div>
         </div>
 
         {showMeta && (
-          <div className="project-meta-drawer">
+          <div className="project-meta-drawer" style={{ marginTop: 10 }}>
             <div>
               <div className="muted">院区与品牌</div>
               <strong>{project.clinic_name || project.brand_name}</strong>
@@ -381,117 +434,151 @@ export default function ProjectOverviewPage({
         )}
       </section>
 
-      {/* Clean Semantic Split: Monitoring Results (3) vs Actions & Risk (2) */}
-      <div className="kpi-group-shell">
-        <div className="kpi-group-box">
-          <div className="kpi-group-eyebrow">监测结果（近 {dateRangeDays} 天 · {selectedPlatform}）</div>
-          <div className="kpi-subgrid-3">
+      {/* Retained Compact 5-Card KPI Shell (Monitoring Results 3 + Actions & Risk 2) */}
+      <div className="ov-kpi-shell">
+        <div className="ov-kpi-group">
+          <div className="ov-kpi-eyebrow">
+            监测结果（近 {dateRangeDays} 天 · {selectedPlatform}
+            {selectedServiceLine ? ` · ${selectedServiceLine}` : ''}
+            {selectedIntent ? ` · ${selectedIntent}` : ''}）
+          </div>
+          <div className="ov-kpi-grid-3">
             <button
               type="button"
-              className="kpi-card kpi-card-hero"
+              className="ov-kpi-card hero"
               onClick={() => onNavigate('reports')}
             >
-              <div className="kpi-card-head">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <div className="ov-kpi-head">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                   平均可见度
                   <span
                     className="metric-help-tip"
                     title="口径：有效采样回答中明确提及本院品牌或别名的样本占比（采样失败的样本已剔除分母）"
                   >
-                    <HelpCircle size={13} />
+                    <HelpCircle size={12} />
                   </span>
                 </span>
-                <TrendingUp size={15} color="var(--accent)" />
+                <TrendingUp size={14} color="#7652E8" />
               </div>
-              <strong>{effectiveMentionRate === null ? '—' : `${effectiveMentionRate}%`}</strong>
-              <small>
-                {effectiveSamples === 0
-                  ? '待首次采样'
-                  : batchDelta !== null
-                    ? `较上期 ${batchDelta >= 0 ? '+' : ''}${batchDelta}pp · ${effectiveSamples} 条样本`
-                    : `基于 ${effectiveSamples} 条有效样本`}
-                <ArrowRight size={12} />
-              </small>
+              <div className="ov-kpi-val">
+                {effectiveMentionRate === null ? '—' : `${effectiveMentionRate}%`}
+              </div>
+              <div className="ov-kpi-foot">
+                <span>
+                  {effectiveSamples === 0
+                    ? '待首次采样'
+                    : batchDelta !== null
+                      ? `较上期 ${batchDelta >= 0 ? '+' : ''}${batchDelta}pp · ${effectiveSamples} 样本`
+                      : `基于 ${effectiveSamples} 条有效样本`}
+                </span>
+                <ArrowRight size={11} />
+              </div>
             </button>
 
-            <button type="button" className="kpi-card" onClick={() => onNavigate('reports')}>
-              <div className="kpi-card-head">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <button type="button" className="ov-kpi-card" onClick={() => onNavigate('reports')}>
+              <div className="ov-kpi-head">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                   竞品综合排位
                   <span
                     className="metric-help-tip"
                     title="口径：按当前时间窗口与所选 AI 平台下的品牌可见度由高到低排序"
                   >
-                    <HelpCircle size={13} />
+                    <HelpCircle size={12} />
                   </span>
                 </span>
-                <Award size={15} color="var(--text-muted)" />
+                <Award size={14} color="var(--text-muted)" />
               </div>
-              <strong>{brandRankInfo.rank ? `第 ${brandRankInfo.rank} 名` : '—'}</strong>
-              <small>
-                {effectiveSamples === 0
-                  ? `已配置 ${brandRankInfo.total} 家机构 · 待采样`
-                  : `对比 ${brandRankInfo.total} 家医美机构`}
-                <ArrowRight size={12} />
-              </small>
+              <div className="ov-kpi-val">
+                {brandRankInfo.rank ? `第 ${brandRankInfo.rank} 名` : '—'}
+              </div>
+              <div className="ov-kpi-foot">
+                <span>
+                  {effectiveSamples === 0
+                    ? `已配置 ${brandRankInfo.total} 家机构 · 待采样`
+                    : `对比 ${brandRankInfo.total} 家医美机构`}
+                </span>
+                <ArrowRight size={11} />
+              </div>
             </button>
 
-            <button type="button" className="kpi-card" onClick={() => onNavigate('reports')}>
-              <div className="kpi-card-head">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <button
+              type="button"
+              className="ov-kpi-card soft-purple"
+              onClick={() => onNavigate('reports')}
+            >
+              <div className="ov-kpi-head">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                   来源引用率
                   <span
                     className="metric-help-tip"
                     title="口径：有效回答中附带官网链接或外部权威媒体引用网址的样本占比"
                   >
-                    <HelpCircle size={13} />
+                    <HelpCircle size={12} />
                   </span>
                 </span>
-                <Globe2 size={15} color="var(--text-muted)" />
+                <Globe2 size={14} color="var(--text-muted)" />
               </div>
-              <strong>{effectiveCiteRate === null ? '—' : `${effectiveCiteRate}%`}</strong>
-              <small>
-                {effectiveSamples === 0
-                  ? '待首次采样'
-                  : `官网直引 ${officialCiteRate ?? 0}% · 第三方 ${thirdPartyCiteRate ?? 0}%`}
-                <ArrowRight size={12} />
-              </small>
+              <div className="ov-kpi-val">
+                {effectiveCiteRate === null ? '—' : `${effectiveCiteRate}%`}
+              </div>
+              <div className="ov-kpi-foot">
+                <span>
+                  {effectiveSamples === 0
+                    ? '待首次采样'
+                    : `官网 ${officialCiteRate ?? 0}% · 第三方 ${thirdPartyCiteRate ?? 0}%`}
+                </span>
+                <ArrowRight size={11} />
+              </div>
             </button>
           </div>
         </div>
 
-        <div className="kpi-group-box">
-          <div className="kpi-group-eyebrow">待办与风控</div>
-          <div className="kpi-subgrid-2">
-            <button type="button" className="kpi-card" onClick={() => onNavigate('content')}>
-              <div className="kpi-card-head">
+        <div className="ov-kpi-group">
+          <div className="ov-kpi-eyebrow">待办与风控</div>
+          <div className="ov-kpi-grid-2">
+            <button type="button" className="ov-kpi-card" onClick={() => onNavigate('content')}>
+              <div className="ov-kpi-head">
                 <span>待审核签发</span>
-                <FileCheck2 size={15} color="var(--text-muted)" />
+                <FileCheck2 size={14} color="var(--text-muted)" />
               </div>
-              <strong>{workflow?.pending_review_drafts ?? 0} 份</strong>
-              <small>
-                累计 {workflow?.draft_count ?? 0} 份信源稿件
-                <ArrowRight size={12} />
-              </small>
+              <div className="ov-kpi-val">{workflow?.pending_review_drafts ?? 0} 份</div>
+              <div className="ov-kpi-foot">
+                <span>累计 {workflow?.draft_count ?? 0} 份信源稿件</span>
+                <ArrowRight size={11} />
+              </div>
             </button>
 
             <button
               type="button"
-              className={`kpi-card ${p0Count > 0 ? 'kpi-card-danger' : ''}`}
-              onClick={() => onNavigate(effectiveSamples === 0 ? 'monitor' : 'monitor_evidence')}
+              className={`ov-kpi-card ${p0Count > 0 ? 'danger' : ''}`}
+              onClick={() => {
+                if (effectiveSamples === 0) {
+                  onNavigate('monitor');
+                  return;
+                }
+                setPendingEvidenceFilter({
+                  risk_level: 'p0',
+                  platform: selectedPlatform !== '全平台' ? selectedPlatform : undefined,
+                  service_line: selectedServiceLine || undefined,
+                  intent: selectedIntent || undefined,
+                  viewMode: 'list',
+                  label: '来自总览 · 高风险 P0 误述钻取',
+                });
+                onNavigate('monitor_evidence');
+              }}
             >
-              <div className="kpi-card-head">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <div className="ov-kpi-head">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                   高风险误述
                   <span
                     className="metric-help-tip"
                     title="检测 AI 回答中将正规医美机构误述为生活美容、无执业资质或资质混淆的高危信号"
                   >
-                    <HelpCircle size={13} />
+                    <HelpCircle size={12} />
                   </span>
                 </span>
                 <ShieldAlert
-                  size={15}
+                  size={14}
                   color={
                     effectiveSamples === 0
                       ? 'var(--text-muted)'
@@ -501,7 +588,8 @@ export default function ProjectOverviewPage({
                   }
                 />
               </div>
-              <strong
+              <div
+                className="ov-kpi-val"
                 style={{
                   color:
                     effectiveSamples === 0
@@ -512,69 +600,130 @@ export default function ProjectOverviewPage({
                 }}
               >
                 {effectiveSamples === 0 ? '—' : `${p0Count} 条`}
-              </strong>
-              <small>
-                {effectiveSamples === 0
-                  ? '待首次监测，暂无法判断'
-                  : p0Count > 0
-                    ? '高危资质混淆 · 立即纠偏'
-                    : `已检 ${effectiveSamples} 样本 · 未发现`}
-                <ArrowRight size={12} />
-              </small>
+              </div>
+              <div className="ov-kpi-foot">
+                <span>
+                  {effectiveSamples === 0
+                    ? '待首次监测，暂无法判断'
+                    : p0Count > 0
+                      ? '高危资质混淆 · 立即纠偏'
+                      : `已检 ${effectiveSamples} 样本 · 未发现`}
+                </span>
+                <ArrowRight size={11} />
+              </div>
             </button>
           </div>
         </div>
       </div>
 
-      {/* Module 1: Refined Brand AI Visibility Trend Analytics Card (full chart grid always visible) */}
-      <BrandVisibilityTrendCard
-        project={project}
-        batches={rangedBatches}
-        observations={rangedObservations}
-        dateRangeDays={dateRangeDays}
-        isDemoData={isDemoData}
-        onGoMonitor={() => onNavigate('monitor')}
-      />
+      {/* Main 4-Part 2x2 Analytics Grid (Image 1 Style) */}
+      <div className="ov-grid-top">
+        {/* Part 1: Brand AI Visibility Trend */}
+        <BrandVisibilityTrendCard
+          project={project}
+          batches={rangedBatches}
+          observations={rangedObservations}
+          dateRangeDays={dateRangeDays}
+          isDemoData={isDemoData}
+          onGoMonitor={() => onNavigate('monitor')}
+        />
 
-      {/* Module 2: Refined Competition Landscape Comparison Card */}
-      <CompetitionLandscapeCard
-        project={project}
-        batches={rangedBatches}
-        observations={rangedObservations}
-        platforms={platformNames}
-        selectedPlatform={selectedPlatform}
-        onChangePlatform={setSelectedPlatform}
-        isDemoData={isDemoData}
-        onInspectSamples={() => onNavigate('monitor_evidence')}
-      />
+        {/* Part 2: Platform Performance Bar Chart */}
+        <PlatformPerformanceCard
+          observations={rangedObservations}
+          platforms={platformNames}
+          selectedPlatform={selectedPlatform}
+          onChangePlatform={setSelectedPlatform}
+          officialCiteRate={officialCiteRate}
+          thirdPartyCiteRate={thirdPartyCiteRate}
+          totalValidCount={effectiveSamples}
+          dateRangeDays={dateRangeDays}
+        />
+      </div>
 
-      {/* Closed-Loop Workflow Quick Strip */}
-      <section className="card">
-        <div className="section-head" style={{ marginBottom: 14 }}>
-          <h3>业务闭环进度</h3>
-          <button type="button" className="link-btn" onClick={() => onNavigate('optimize')}>
-            前往诊断与优化 <ArrowRight size={14} />
-          </button>
-        </div>
-        <div className="pipeline-grid">
-          {stages.map((stage, idx) => {
-            const Icon = stage.icon;
-            return (
+      <div className="ov-grid-bottom">
+        {/* Part 3: Competition Landscape Table */}
+        <CompetitionLandscapeCard
+          project={project}
+          batches={rangedBatches}
+          observations={rangedObservations}
+          platforms={platformNames}
+          selectedPlatform={selectedPlatform}
+          onChangePlatform={setSelectedPlatform}
+          isDemoData={isDemoData}
+          onInspectSamples={(plat) => {
+            setPendingEvidenceFilter({
+              platform: plat !== '全平台' ? plat : undefined,
+              service_line: selectedServiceLine || undefined,
+              intent: selectedIntent || undefined,
+              viewMode: 'list',
+              label: `来自总览 · ${plat}采样证据钻取`,
+            });
+            onNavigate('monitor_evidence');
+          }}
+          onInspectEntity={(entityName, isBrand, plat) => {
+            setPendingEvidenceFilter({
+              q: isBrand ? undefined : entityName,
+              mentioned: isBrand ? true : undefined,
+              platform: plat !== '全平台' ? plat : undefined,
+              service_line: selectedServiceLine || undefined,
+              intent: selectedIntent || undefined,
+              viewMode: 'list',
+              label: isBrand
+                ? `来自总览 · 本院品牌「${entityName}」提及证据`
+                : `来自总览 · 竞品「${entityName}」命中证据`,
+            });
+            onNavigate('monitor_evidence');
+          }}
+        />
+
+        {/* Part 4: AI Citation Source Distribution Donut */}
+        <CitationSourceDonutCard
+          observations={scopedValidObs}
+          effectiveCiteRate={effectiveCiteRate}
+          onInspectCitations={(channelLabel) => {
+            setPendingEvidenceFilter({
+              platform: selectedPlatform !== '全平台' ? selectedPlatform : undefined,
+              service_line: selectedServiceLine || undefined,
+              intent: selectedIntent || undefined,
+              viewMode: 'list',
+              label: channelLabel
+                ? `来自总览 · 引用渠道「${channelLabel}」证据`
+                : '来自总览 · AI 信源引用证据',
+            });
+            onNavigate('monitor_evidence');
+          }}
+        />
+      </div>
+
+      {/* Bottom Slim Lavender Closed-Loop Bar (Image 1 bottom strip) */}
+      <section className="ov-pipeline-bar" aria-label="业务闭环进度">
+        <div className="ov-pipeline-left">
+          <span className="ov-pipeline-title">
+            <Sparkles size={14} color="#7652E8" />
+            业务闭环进度
+          </span>
+          <div className="ov-pipeline-pills">
+            {stages.map((stage, idx) => (
               <button
                 key={stage.title}
                 type="button"
-                className="pipeline-step"
+                className="ov-stage-pill"
                 onClick={() => onNavigate(stage.tab)}
               >
-                <span className="pipeline-num">0{idx + 1}</span>
-                <Icon size={18} color="var(--accent)" />
-                <strong>{stage.title}</strong>
-                <span className="muted">{stage.count}</span>
+                <span className="ov-stage-num">0{idx + 1}</span>
+                <span>{stage.title}</span>
+                <span className="muted" style={{ fontSize: 11 }}>
+                  {stage.count}
+                </span>
               </button>
-            );
-          })}
+            ))}
+          </div>
         </div>
+        <button type="button" className="link-btn" onClick={() => onNavigate('optimize')}>
+          前往诊断与优化 <ArrowRight size={13} />
+        </button>
       </section>
-    </>
+    </div>
   );
 }

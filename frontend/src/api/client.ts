@@ -1,22 +1,40 @@
 import type {
   AuthSession,
+  EstimateCostResponse,
+  EvidenceMatrixResponse,
   GeoBatchItem,
   GeoBatchRetryResponse,
   GeoObservationItem,
   GeoProject,
   GeoQuestionItem,
+  GeoQuestionRowItem,
   GeoScheduleCreatePayload,
   GeoScheduleItem,
   GeoScheduleRunResponse,
   GeoScheduleUpdatePayload,
+  IntakeCommitResponse,
+  IntakePreviewResponse,
+  KnowledgeExpiryCheckResponse,
+  KnowledgeImportFileResponse,
   KnowledgeListResponse,
+  KnowledgeMisstatementResponse,
   KnowledgeSourceItem,
   KnowledgeVersionItem,
   MachineReadableExportResponse,
   MemberItem,
+  MonitorOverviewResponse,
   MonitorSummaryResponse,
+  ObservationsPagedResponse,
+  QuestionActivePoolType,
+  QuestionClusterDetailResponse,
+  QuestionFacetsResponse,
+  QuestionHistoryResponse,
   QuestionImportFileResponse,
+  QuestionPagedResponse,
+  QuestionPoolType,
+  QuestionQueryType,
   ReportSummaryResponse,
+  ScheduleDashboardResponse,
   WorkflowDraftItem,
   WorkflowStatusResponse,
   WorkflowTaskItem,
@@ -142,11 +160,12 @@ export const api = {
     }),
   listKnowledgeSources: (
     projectId: string,
-    params?: { category?: string; status?: string; q?: string }
+    params?: { category?: string; status?: string; expiry_status?: string; q?: string }
   ) => {
     const qs = new URLSearchParams();
     if (params?.category) qs.set('category', params.category);
     if (params?.status) qs.set('status', params.status);
+    if (params?.expiry_status) qs.set('expiry_status', params.expiry_status);
     if (params?.q) qs.set('q', params.q);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<KnowledgeListResponse>(`/api/v1/kb/projects/${projectId}/sources${suffix}`);
@@ -206,10 +225,322 @@ export const api = {
     request<MachineReadableExportResponse>(
       `/api/v1/kb/projects/${projectId}/exports/machine-readable`
     ),
+  importKnowledgeFile: (
+    projectId: string,
+    params: {
+      file?: File | null;
+      rawText?: string;
+      dryRun: boolean;
+      selectedIndices?: number[];
+    }
+  ) => {
+    const form = new FormData();
+    if (params.file) form.append('file', params.file);
+    if (params.rawText) form.append('raw_text', params.rawText);
+    form.append('dry_run', String(params.dryRun));
+    if (params.selectedIndices && params.selectedIndices.length > 0) {
+      form.append('selected_indices', params.selectedIndices.join(','));
+    }
+    return request<KnowledgeImportFileResponse>(
+      `/api/v1/kb/projects/${projectId}/sources/import-file`,
+      { method: 'POST', body: form }
+    );
+  },
+  listKnowledgeMisstatements: (projectId: string, sourceId: string, limit = 50) =>
+    request<KnowledgeMisstatementResponse>(
+      `/api/v1/kb/projects/${projectId}/sources/${sourceId}/misstatements?limit=${limit}`
+    ),
+  runKnowledgeExpiryCheck: (projectId: string, force = false) =>
+    request<KnowledgeExpiryCheckResponse>(
+      `/api/v1/kb/projects/${projectId}/expiry-check?force=${force ? 'true' : 'false'}`,
+      { method: 'POST' }
+    ),
   monitorSummary: (projectId: string) =>
     request<MonitorSummaryResponse>(`/api/v1/geo/projects/${projectId}/monitor/summary`),
+  getMonitorOverview: (
+    projectId: string,
+    params?: {
+      days?: 7 | 30 | 90;
+      service_line?: string;
+      intent?: string;
+      platform?: string;
+      pool?: string;
+    }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.days) qs.set('days', String(params.days));
+    if (params?.service_line) qs.set('service_line', params.service_line);
+    if (params?.intent) qs.set('intent', params.intent);
+    if (params?.platform) qs.set('platform', params.platform);
+    if (params?.pool) qs.set('pool', params.pool);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<MonitorOverviewResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/overview${suffix}`
+    );
+  },
   listQuestions: (projectId: string) =>
     request<GeoQuestionItem[]>(`/api/v1/geo/projects/${projectId}/monitor/questions`),
+  getQuestionFacets: (projectId: string) =>
+    request<QuestionFacetsResponse>(`/api/v1/geo/projects/${projectId}/monitor/questions/facets`),
+  listQuestionsPaged: (
+    projectId: string,
+    params?: {
+      pool?: string;
+      service_line?: string;
+      intent?: string;
+      query_type?: string;
+      source_batch?: string;
+      priority?: string;
+      health_filter?: string;
+      obs_status?: string;
+      q?: string;
+      only_canonical?: boolean;
+      recent_days?: number;
+      sort?: string;
+      page?: number;
+      page_size?: number;
+    }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.pool) qs.set('pool', params.pool);
+    if (params?.service_line) qs.set('service_line', params.service_line);
+    if (params?.intent) qs.set('intent', params.intent);
+    if (params?.query_type) qs.set('query_type', params.query_type);
+    if (params?.source_batch) qs.set('source_batch', params.source_batch);
+    if (params?.priority) qs.set('priority', params.priority);
+    if (params?.health_filter) qs.set('health_filter', params.health_filter);
+    if (params?.obs_status) qs.set('obs_status', params.obs_status);
+    if (params?.q) qs.set('q', params.q);
+    if (typeof params?.only_canonical === 'boolean') {
+      qs.set('only_canonical', String(params.only_canonical));
+    }
+    if (params?.recent_days) qs.set('recent_days', String(params.recent_days));
+    if (params?.sort) qs.set('sort', params.sort);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.page_size) qs.set('page_size', String(params.page_size));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<QuestionPagedResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/questions/paged${suffix}`
+    );
+  },
+  getQuestionDetail: (projectId: string, questionId: string) =>
+    request<QuestionClusterDetailResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/questions/${questionId}`
+    ),
+  updateQuestion: (
+    projectId: string,
+    questionId: string,
+    payload: {
+      text?: string;
+      city?: string;
+      service_line?: string;
+      intent?: string;
+      priority?: 'high' | 'medium' | 'low';
+      pool?: QuestionPoolType;
+      query_type?: QuestionQueryType;
+      source_batch?: string;
+    }
+  ) =>
+    request<GeoQuestionRowItem>(
+      `/api/v1/geo/projects/${projectId}/monitor/questions/${questionId}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
+  forkQuestion: (
+    projectId: string,
+    questionId: string,
+    payload: {
+      text: string;
+      service_line?: string;
+      intent?: string;
+      priority?: 'high' | 'medium' | 'low';
+      pool?: QuestionActivePoolType;
+      source_batch?: string;
+      archive_original?: boolean;
+    }
+  ) =>
+    request<GeoQuestionRowItem>(
+      `/api/v1/geo/projects/${projectId}/monitor/questions/${questionId}/fork`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  detachClusterVariant: (projectId: string, questionId: string) =>
+    request<GeoQuestionRowItem>(
+      `/api/v1/geo/projects/${projectId}/monitor/questions/${questionId}/detach-variant`,
+      { method: 'POST' }
+    ),
+  batchActionQuestions: (
+    projectId: string,
+    payload: {
+      question_ids?: string[];
+      action:
+        | 'move_pool'
+        | 'update_category'
+        | 'merge_cluster'
+        | 'archive'
+        | 'restore'
+        | 'auto_cluster_duplicates';
+      pool?: QuestionActivePoolType;
+      service_line?: string;
+      intent?: string;
+      query_type?: QuestionQueryType;
+      source_batch?: string;
+      priority?: 'high' | 'medium' | 'low';
+      canonical_question_id?: string;
+      cluster_name?: string;
+    }
+  ) =>
+    request<{ affected_count: number; action: string; cluster_id?: string | null; message: string }>(
+      `/api/v1/geo/projects/${projectId}/monitor/questions/batch-action`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  previewQuestionIntake: (
+    projectId: string,
+    params: {
+      file?: File | null;
+      rawText?: string;
+      sourceType?: 'manual' | 'csv' | 'fanout';
+      rewriteToGeo?: boolean;
+      serviceLine?: string;
+      intent?: string;
+    }
+  ) => {
+    const form = new FormData();
+    if (params.file) form.append('file', params.file);
+    if (params.rawText) form.append('raw_text', params.rawText);
+    form.append('source_type', params.sourceType || 'manual');
+    form.append('rewrite_to_geo', String(Boolean(params.rewriteToGeo)));
+    if (params.serviceLine) form.append('service_line', params.serviceLine);
+    if (params.intent) form.append('intent', params.intent);
+    return request<IntakePreviewResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/questions/intake-preview`,
+      { method: 'POST', body: form }
+    );
+  },
+  commitQuestionIntake: (
+    projectId: string,
+    payload: {
+      source_type: 'manual' | 'csv' | 'fanout';
+      target_pool: QuestionActivePoolType;
+      source_batch: string;
+      items: {
+        text: string;
+        origin_text?: string;
+        city?: string;
+        service_line?: string;
+        intent?: string;
+        priority?: 'high' | 'medium' | 'low';
+        query_type?: QuestionQueryType;
+        action: 'create' | 'attach_variant';
+        attach_to_question_id?: string | null;
+      }[];
+    }
+  ) =>
+    request<IntakeCommitResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/questions/intake-commit`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  estimateProbeCost: (
+    projectId: string,
+    payload: {
+      platforms: string[];
+      question_ids?: string[];
+      pool?: string;
+      service_line?: string;
+      intent?: string;
+      source_batch?: string;
+      query_type?: string;
+      only_canonical?: boolean;
+      q?: string;
+      recent_days?: number;
+    }
+  ) =>
+    request<EstimateCostResponse>(`/api/v1/geo/projects/${projectId}/monitor/estimate-cost`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listQuestionObservations: (projectId: string, questionId: string, limit = 80) =>
+    request<GeoObservationItem[]>(
+      `/api/v1/geo/projects/${projectId}/monitor/questions/${questionId}/observations?limit=${limit}`
+    ),
+  getQuestionHistory: (projectId: string, questionId: string, limitBatches = 30) =>
+    request<QuestionHistoryResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/questions/${questionId}/history?limit_batches=${limitBatches}`
+    ),
+  listObservationsPaged: (
+    projectId: string,
+    params?: {
+      batch_id?: string;
+      platform?: string;
+      capture_mode?: string;
+      risk_level?: string;
+      status?: string;
+      mentioned?: boolean;
+      question_id?: string;
+      service_line?: string;
+      intent?: string;
+      q?: string;
+      exclude_failed?: boolean;
+      page?: number;
+      page_size?: number;
+    }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.batch_id) qs.set('batch_id', params.batch_id);
+    if (params?.platform) qs.set('platform', params.platform);
+    if (params?.capture_mode) qs.set('capture_mode', params.capture_mode);
+    if (params?.risk_level) qs.set('risk_level', params.risk_level);
+    if (params?.status) qs.set('status', params.status);
+    if (typeof params?.mentioned === 'boolean') qs.set('mentioned', String(params.mentioned));
+    if (params?.question_id) qs.set('question_id', params.question_id);
+    if (params?.service_line) qs.set('service_line', params.service_line);
+    if (params?.intent) qs.set('intent', params.intent);
+    if (params?.q) qs.set('q', params.q);
+    if (typeof params?.exclude_failed === 'boolean') {
+      qs.set('exclude_failed', String(params.exclude_failed));
+    }
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.page_size) qs.set('page_size', String(params.page_size));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<ObservationsPagedResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/observations/paged${suffix}`
+    );
+  },
+  listEvidenceMatrix: (
+    projectId: string,
+    params?: {
+      batch_id?: string;
+      platform?: string;
+      capture_mode?: string;
+      risk_level?: string;
+      status?: string;
+      question_id?: string;
+      service_line?: string;
+      intent?: string;
+      q?: string;
+      include_only_failed_questions?: boolean;
+      page?: number;
+      page_size?: number;
+    }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.batch_id) qs.set('batch_id', params.batch_id);
+    if (params?.platform) qs.set('platform', params.platform);
+    if (params?.capture_mode) qs.set('capture_mode', params.capture_mode);
+    if (params?.risk_level) qs.set('risk_level', params.risk_level);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.question_id) qs.set('question_id', params.question_id);
+    if (params?.service_line) qs.set('service_line', params.service_line);
+    if (params?.intent) qs.set('intent', params.intent);
+    if (params?.q) qs.set('q', params.q);
+    if (typeof params?.include_only_failed_questions === 'boolean') {
+      qs.set('include_only_failed_questions', String(params.include_only_failed_questions));
+    }
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.page_size) qs.set('page_size', String(params.page_size));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<EvidenceMatrixResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/observations/matrix${suffix}`
+    );
+  },
   createQuestions: (
     projectId: string,
     items: {
@@ -294,6 +625,10 @@ export const api = {
     ),
   listSchedules: (projectId: string) =>
     request<GeoScheduleItem[]>(`/api/v1/geo/projects/${projectId}/monitor/schedules`),
+  getScheduleDashboard: (projectId: string) =>
+    request<ScheduleDashboardResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/schedules/dashboard`
+    ),
   createSchedule: (projectId: string, payload: GeoScheduleCreatePayload) =>
     request<GeoScheduleItem>(`/api/v1/geo/projects/${projectId}/monitor/schedules`, {
       method: 'POST',

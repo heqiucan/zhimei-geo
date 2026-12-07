@@ -133,6 +133,7 @@ def resolve_schedule_questions(
     question_scope: str,
     service_lines: list[str] | None = None,
     intents: list[str] | None = None,
+    source_batches: list[str] | None = None,
 ) -> list[GeoQuestion]:
     stmt = (
         select(GeoQuestion)
@@ -140,11 +141,14 @@ def resolve_schedule_questions(
             GeoQuestion.org_id == org_id,
             GeoQuestion.project_id == project_id,
             GeoQuestion.is_active.is_(True),
+            GeoQuestion.is_canonical.is_(True),
         )
         .order_by(GeoQuestion.created_at.desc())
     )
     if question_scope == "high_priority":
         stmt = stmt.where(GeoQuestion.priority == "high")
+    elif question_scope == "benchmark":
+        stmt = stmt.where(GeoQuestion.pool == "benchmark")
     elif question_scope == "service_line":
         picked = [s.strip() for s in (service_lines or []) if s and s.strip()]
         if picked:
@@ -153,6 +157,10 @@ def resolve_schedule_questions(
         picked = [s.strip() for s in (intents or []) if s and s.strip()]
         if picked:
             stmt = stmt.where(GeoQuestion.intent.in_(picked))
+    elif question_scope == "source_batch":
+        picked = [s.strip() for s in (source_batches or []) if s and s.strip()]
+        if picked:
+            stmt = stmt.where(GeoQuestion.source_batch.in_(picked))
     return list(db.scalars(stmt).all())
 
 
@@ -201,6 +209,7 @@ class MonitorRuntime:
         self._cancelled_batches: set[str] = set()
         self._poller_task: asyncio.Task | None = None
         self._stop_event: asyncio.Event | None = None
+        self._last_expiry_check_at: datetime | None = None
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -319,6 +328,13 @@ class MonitorRuntime:
                 batch_ids = await asyncio.to_thread(self.tick_due_schedules, None, False)
                 for batch_id in batch_ids:
                     self._create_batch_task(batch_id)
+                now_utc = utc_now()
+                if (
+                    self._last_expiry_check_at is None
+                    or (now_utc - self._last_expiry_check_at).total_seconds() >= 3600
+                ):
+                    self._last_expiry_check_at = now_utc
+                    await asyncio.to_thread(self.tick_expiring_credentials)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -328,6 +344,20 @@ class MonitorRuntime:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=self.poll_seconds)
             except asyncio.TimeoutError:
                 continue
+
+    def tick_expiring_credentials(self) -> dict:
+        """Periodically scan approved credentials for expiring_soon/expired items and send alerts."""
+        from backend.app.modules.knowledge.expiry_alerts import check_expiring_credentials_once
+
+        session = get_session_factory()()
+        try:
+            return check_expiring_credentials_once(session)
+        except Exception:
+            session.rollback()
+            logger.exception("Expiring credential alert check failed")
+            return {"checked_sources": 0, "expiring_soon_count": 0, "expired_count": 0, "alerted_count": 0, "webhook_sent": False}
+        finally:
+            session.close()
 
     def tick_due_schedules(
         self,
@@ -399,6 +429,7 @@ class MonitorRuntime:
                     question_scope=sched.question_scope,
                     service_lines=sched.service_lines,
                     intents=sched.intents,
+                    source_batches=sched.source_batches,
                 )
                 platforms = list(sched.platforms or [])
                 if not questions or not platforms:

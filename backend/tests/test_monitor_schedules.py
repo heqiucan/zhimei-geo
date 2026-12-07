@@ -534,3 +534,114 @@ def test_async_online_batch_concurrency_409_dedup_and_poller_tick(client, seeded
     sch_after = client.get(f"/api/v1/geo/projects/{project_id}/monitor/schedules", headers=_headers(token_a))
     assert sch_after.status_code == 200
     assert sch_after.json()[0]["last_status"] == "skipped_quota"
+
+
+def test_schedule_dashboard_timeline_health_logs_and_tenant_isolation(client, seeded_orgs, monkeypatch):
+    token_a = _login(client, "admin_a@test.local", "PassA@123")
+    token_b = _login(client, "admin_b@test.local", "PassB@123")
+    project_id = _create_project(client, token_a)
+
+    # 1. Honest empty state before creating any schedules or batches
+    empty_res = client.get(
+        f"/api/v1/geo/projects/{project_id}/monitor/schedules/dashboard",
+        headers=_headers(token_a),
+    )
+    assert empty_res.status_code == 200, empty_res.text
+    ed = empty_res.json()
+    assert ed["kpi"]["running_plans"] == 0
+    assert ed["kpi"]["success_rate"] is None
+    assert ed["health"]["overall_score"] is None
+    assert ed["health"]["status_label"] == "待配置"
+    assert ed["timeline_events"] == []
+    assert ed["recent_logs"] == []
+
+    # 2. Seed 2 questions + create a daily schedule -> upcoming Gantt events projected cleanly
+    q_res = client.post(
+        f"/api/v1/geo/projects/{project_id}/monitor/questions",
+        headers=_headers(token_a),
+        json={
+            "items": [
+                {"text": "上海正规热玛吉医院怎么选？", "intent": "资质核验", "priority": "high"},
+                {"text": "品牌A有热玛吉官方授权吗？", "intent": "资质核验", "priority": "high"},
+            ]
+        },
+    )
+    assert q_res.status_code == 201
+
+    sch_res = client.post(
+        f"/api/v1/geo/projects/{project_id}/monitor/schedules",
+        headers=_headers(token_a),
+        json={
+            "name": "每日核心资质风控",
+            "frequency_type": "daily",
+            "weekdays": [1, 2, 3, 4, 5, 6, 7],
+            "run_time": "09:30",
+            "platforms": ["zhipu"],
+            "question_scope": "all_active",
+            "p0_alert_enabled": True,
+            "p0_alert_webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo-hook",
+        },
+    )
+    assert sch_res.status_code == 201
+    sch_id = sch_res.json()["id"]
+
+    # Run schedule once with 1 ok mention + 1 P0 misstatement
+    def _mock_probe(*, platform_id: str, question_text: str, city: str = "") -> ProbeResult:
+        if "官方授权" in question_text:
+            return ProbeResult(
+                platform="智谱清言",
+                capture_mode="api_auto",
+                status="ok",
+                answer_text="据传星悦医美只是生活美容院，属于无医疗资质机构。",
+                citations=[],
+            )
+        return ProbeResult(
+            platform="智谱清言",
+            capture_mode="api_auto",
+            status="ok",
+            answer_text="星悦医美是上海正规医美机构，官网 https://xingyue.example.com 可查。",
+            citations=[{"url": "https://xingyue.example.com", "title": "官网"}],
+        )
+
+    monkeypatch.setattr("backend.app.modules.geo_monitor.service.run_platform_probe", _mock_probe)
+    monkeypatch.setattr("backend.app.modules.geo_monitor.alerts.send_p0_alert_webhook", lambda **kw: {"sent": True, "status_code": 200})
+
+    run_res = client.post(
+        f"/api/v1/geo/projects/{project_id}/monitor/schedules/{sch_id}/run-now",
+        headers=_headers(token_a),
+    )
+    assert run_res.status_code == 202
+    batch_id = run_res.json()["batch"]["id"]
+    _poll_batch_until_done(client, token_a, project_id, batch_id)
+
+    dash_res = client.get(
+        f"/api/v1/geo/projects/{project_id}/monitor/schedules/dashboard",
+        headers=_headers(token_a),
+    )
+    assert dash_res.status_code == 200, dash_res.text
+    dd = dash_res.json()
+    assert dd["kpi"]["running_plans"] == 1
+    assert dd["kpi"]["recent_7d_batches"] == 1
+    assert dd["kpi"]["recent_7d_valid_probes"] == 2
+    assert dd["kpi"]["success_rate"] == 100.0
+    assert dd["kpi"]["recent_7d_p0_count"] == 1
+    assert dd["coverage"]["active_canonical_questions"] == 2
+    assert dd["health"]["overall_score"] is not None
+    assert len(dd["health"]["dimensions"]) == 3
+    # Timeline includes both the executed batch and >= 9 projected daily upcoming occurrences
+    assert any(ev["batch_id"] == batch_id for ev in dd["timeline_events"])
+    assert sum(1 for ev in dd["timeline_events"] if ev["status"] == "upcoming") >= 9
+    # Recent logs include exact P0 question_ids for 1-click diagnosis handoff
+    assert len(dd["recent_logs"]) == 1
+    assert dd["recent_logs"][0]["batch_id"] == batch_id
+    assert dd["recent_logs"][0]["p0_count"] == 1
+    assert len(dd["recent_logs"][0]["p0_question_ids"]) == 1
+
+    # Tenant isolation: Org B gets 404
+    assert (
+        client.get(
+            f"/api/v1/geo/projects/{project_id}/monitor/schedules/dashboard",
+            headers=_headers(token_b),
+        ).status_code
+        == 404
+    )

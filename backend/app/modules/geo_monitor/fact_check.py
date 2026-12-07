@@ -53,24 +53,28 @@ def load_approved_project_facts(db: Session, *, org_id: str, project_id: str) ->
         return []
 
     source_ids = [s.id for s in sources]
-    approved_versions = list(
+    all_versions = list(
         db.scalars(
             select(KnowledgeSourceVersion)
             .where(
                 KnowledgeSourceVersion.org_id == org_id,
                 KnowledgeSourceVersion.source_id.in_(source_ids),
-                KnowledgeSourceVersion.status == "approved",
             )
             .order_by(KnowledgeSourceVersion.source_id, KnowledgeSourceVersion.version.desc())
         ).all()
     )
 
+    versions_by_source: dict[str, list[KnowledgeSourceVersion]] = {}
+    for ver in all_versions:
+        versions_by_source.setdefault(ver.source_id, []).append(ver)
+
     latest_valid_by_source: dict[str, KnowledgeSourceVersion] = {}
-    for ver in approved_versions:
-        if ver.source_id in latest_valid_by_source:
+    for sid, vlist in versions_by_source.items():
+        if not vlist or vlist[0].status == "revoked":
             continue
-        if _is_unexpired(ver.expires_at):
-            latest_valid_by_source[ver.source_id] = ver
+        newest_approved = next((v for v in vlist if v.status == "approved"), None)
+        if newest_approved is not None and _is_unexpired(newest_approved.expires_at):
+            latest_valid_by_source[sid] = newest_approved
 
     facts: list[dict] = []
     for src in sources:

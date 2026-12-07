@@ -16,29 +16,14 @@ import re
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
-
-KNOWN_CITIES = (
-    "上海", "北京", "广州", "深圳", "广东", "武汉", "南京", "成都", "杭州", "重庆",
-    "西安", "苏州", "长沙", "郑州", "天津", "青岛", "厦门", "宁波", "合肥", "济南",
-    "沈阳", "大连", "福州", "昆明", "哈尔滨", "长春", "太原", "石家庄", "无锡", "佛山",
-    "东莞", "珠海", "温州", "泉州", "南宁", "贵阳", "南昌", "兰州", "常州", "南通",
+from backend.app.modules.geo_monitor.normalizer import (
+    HEADER_NOISE,
+    KNOWN_CITIES,
+    SERVICE_LINE_RULES,
+    detect_intent_and_priority,
+    detect_service_line,
+    suggest_geo_rewrite,
 )
-
-SERVICE_LINE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("眼部整形", ("双眼皮", "眼袋", "开眼角", "提眉", "卧蚕", "美眼", "眼综合", "眼修复")),
-    ("鼻部整形", ("隆鼻", "鼻综合", "鼻修复", "鼻翼", "鼻尖", "鼻头", "垫鼻", "肋骨鼻")),
-    ("胸部整形", ("丰胸", "隆胸", "假体胸", "胸下垂", "缩胸", "乳头", "乳房")),
-    ("吸脂塑形", ("吸脂", "抽脂", "溶脂", "腰腹", "大腿", "马甲线", "塑形", "自体脂肪")),
-    ("注射微整", ("玻尿酸", "除皱针", "瘦脸针", "肉毒", "水光针", "填充", "胶原蛋白", "精灵耳", "童颜针", "少女针", "嗨体")),
-    ("光电抗衰祛斑", ("热玛吉", "超声炮", "皮秒", "光子嫩肤", "祛斑", "激光", "点阵", "抗衰", "拉皮", "热拉提", "黄金微针", "脱毛", "祛痘")),
-    ("私密抗衰", ("私密", "阴道紧缩", "盆底")),
-)
-
-HEADER_NOISE = {
-    "问题", "问题文本", "题目", "关键词", "搜索词", "检索词", "意图", "意图分类",
-    "优先级", "城市", "序号", "编号", "品项", "分类", "备注",
-    "question", "keyword", "keywords", "intent", "priority", "city", "id",
-}
 
 KNOWN_INTENTS = {
     "品类与城市找院", "资质核验", "术式客观对比", "价格与费用构成",
@@ -211,17 +196,13 @@ def _norm_dedupe_key(text: str) -> str:
     return s
 
 
-def parse_and_classify_import(
+def extract_import_rows(
     *,
-    filename: str | None,
-    raw_bytes: bytes | None,
-    raw_text: str | None,
-    default_city: str,
-    existing_texts: set[str],
-    rewrite_to_geo: bool = False,
-    max_items: int = 2000,
-) -> dict:
-    """Parse uploaded CSV/XLSX/TXT or pasted text into cleaned, classified GEO questions."""
+    filename: str | None = None,
+    raw_bytes: bytes | None = None,
+    raw_text: str | None = None,
+) -> list[tuple[str, str | None, str | None]]:
+    """Extract raw (text, explicit_intent, explicit_priority) tuples from CSV/TSV/XLSX or pasted text."""
     rows: list[list[str]] = []
     lower_name = (filename or "").lower().strip()
 
@@ -250,9 +231,23 @@ def parse_and_classify_import(
             prio_cell = PRIORITY_MAP.get(prio_raw)
             raw_cells.append((text_cell, intent_cell, prio_cell))
         else:
-            # Multi-column raw spreadsheet dump (e.g. Col A & Col B both hold keywords/questions)
             for cell in cells:
                 raw_cells.append((cell.strip(), None, None))
+    return raw_cells
+
+
+def parse_and_classify_import(
+    *,
+    filename: str | None,
+    raw_bytes: bytes | None,
+    raw_text: str | None,
+    default_city: str,
+    existing_texts: set[str],
+    rewrite_to_geo: bool = False,
+    max_items: int = 2000,
+) -> dict:
+    """Parse uploaded CSV/XLSX/TXT or pasted text into cleaned, classified GEO questions."""
+    raw_cells = extract_import_rows(filename=filename, raw_bytes=raw_bytes, raw_text=raw_text)
 
     existing_keys = {_norm_dedupe_key(t) for t in existing_texts}
     seen_keys: set[str] = set()
@@ -285,8 +280,8 @@ def parse_and_classify_import(
             continue
         seen_keys.add(key)
 
-        auto_intent, auto_priority = _detect_intent_and_priority(clean)
-        service_line = _detect_service_line(clean)
+        auto_intent, auto_priority = detect_intent_and_priority(clean)
+        service_line = detect_service_line(clean)
         candidates.append(
             ParsedQuestionCandidate(
                 text=final_text[:300],
