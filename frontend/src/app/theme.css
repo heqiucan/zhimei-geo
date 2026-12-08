@@ -219,6 +219,11 @@ textarea {
   gap: 20px;
 }
 
+/* 创作台 / 审校台需要更宽的工作区 */
+.main-container.wide {
+  max-width: 1720px;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);

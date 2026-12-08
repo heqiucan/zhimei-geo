@@ -333,3 +333,150 @@ export interface WorkflowStatusResponse {
   pending_review_drafts: number;
   model_routes?: ModelRouteStatus[];
 }
+
+export type AgentHealth = 'ready' | 'attention' | 'blocked' | 'offline';
+
+export interface AgentStats {
+  runs: number;
+  tasks_reached: number;
+  done: number;
+  warn: number;
+  blocked: number;
+  failed: number;
+  pending: number;
+  success_rate: number | null;
+  avg_latency_ms: number | null;
+  total_tokens: number;
+  last_run_at: string | null;
+}
+
+export interface AgentProfile {
+  id: string;
+  step: number;
+  name: string;
+  codename: string;
+  role: string;
+  tagline: string;
+  kind: 'retrieval' | 'rules' | 'llm' | 'human';
+  kind_label: string;
+  tier: string | null;
+  engine: string;
+  capabilities: string[];
+  inputs: string[];
+  outputs: string[];
+  guardrails: string[];
+  try_it: 'facts_preview' | 'compliance_scan' | 'model_route' | 'review_queue' | null;
+  health: AgentHealth;
+  health_note: string;
+  stats: AgentStats;
+}
+
+export interface AgentActivityItem {
+  id: string;
+  task_id: string;
+  agent_id: string;
+  agent_name: string;
+  step_index: number;
+  status: string;
+  summary: string;
+  question_text: string;
+  created_at: string | null;
+}
+
+export interface AgentsOverview {
+  project_id: string;
+  total_tasks: number;
+  completed_tasks: number;
+  agents: AgentProfile[];
+  activity: AgentActivityItem[];
+}
+
+export interface GroundingPreview {
+  count: number;
+  items: { title: string; category: string; version: number; approval_number: string; excerpt: string }[];
+}
+
+export interface ComplianceScanResult {
+  domain_id: string;
+  passed: boolean;
+  block_count: number;
+  char_count: number;
+  findings: { severity: string; rule: string; matched_text: string; message: string }[];
+}
+
+export type QuotaLevel = 'ok' | 'warn' | 'critical' | 'blown';
+
+export interface GatewayQuota {
+  token_quota: number;
+  token_used: number;
+  token_remaining: number;
+  token_pct: number;
+  token_level: QuotaLevel;
+  log_tokens_this_month: number;
+  project_tokens_this_month: number;
+  daily_avg_tokens: number;
+  projected_month_tokens: number;
+  days_left_at_pace: number | null;
+  days_left_in_month: number;
+  probe_quota: number;
+  probe_used: number;
+  probe_remaining: number;
+  probe_pct: number;
+  probe_level: QuotaLevel;
+}
+
+export interface GatewayUsage {
+  calls: number;
+  ok: number;
+  failed: number;
+  success_rate: number | null;
+  tokens: number;
+  avg_latency_ms: number | null;
+  last_used_at: string | null;
+}
+
+export interface GatewayRouteNode extends GatewayUsage {
+  provider: string;
+  model: string | null;
+  key_ready: boolean;
+}
+
+export interface GatewayRoute {
+  tier: 'fast' | 'strong' | string;
+  purpose: string;
+  primary: GatewayRouteNode | null;
+  fallback: GatewayRouteNode | null;
+  stats: GatewayUsage;
+}
+
+export interface GatewayAlert {
+  level: 'danger' | 'warn' | 'info';
+  title: string;
+  detail: string;
+}
+
+export interface GatewayRecentCall {
+  id: string;
+  created_at: string;
+  tier: string;
+  provider: string;
+  model: string;
+  operation: string;
+  outcome: string;
+  tokens: number | null;
+  latency_ms: number | null;
+  error_message: string;
+}
+
+export interface GatewayOverview {
+  project_id: string;
+  generated_at: string;
+  quota: GatewayQuota;
+  routes: GatewayRoute[];
+  totals: GatewayUsage;
+  by_model: (GatewayUsage & { provider: string; model: string })[];
+  by_operation: (GatewayUsage & { operation: string })[];
+  series: { date: string; tokens: number; calls: number; failed: number }[];
+  recent_calls: GatewayRecentCall[];
+  alerts: GatewayAlert[];
+}

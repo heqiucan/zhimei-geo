@@ -17,6 +17,10 @@ class TaskRunRequest(BaseModel):
     channel: str = Field(default="official_web", max_length=32)
 
 
+class ComplianceTryRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+
+
 class TaskEventItem(BaseModel):
     id: str
     agent_name: str

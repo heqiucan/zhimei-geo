@@ -40,26 +40,47 @@ class ModelResult:
     latency_ms: int
 
 
+def _spec_parts(spec: str) -> tuple[str, str]:
+    spec = (spec or "").strip()
+    if not spec:
+        return "", ""
+    if ":" in spec:
+        provider, model = spec.split(":", 1)
+        return provider.strip().lower(), model.strip()
+    return "deepseek", spec
+
+
 def describe_routes() -> list[dict]:
     settings = get_settings()
+    keys = {
+        "deepseek": bool(settings.deepseek_api_key),
+        "zhipu": bool(settings.zhipu_api_key),
+        "doubao": bool(settings.doubao_api_key),
+        "kimi": bool(settings.kimi_api_key),
+    }
     routes = [
         ModelRoute(tier="fast", primary=settings.model_fast_primary, fallback=settings.model_fast_fallback),
         ModelRoute(tier="strong", primary=settings.model_strong_primary, fallback=settings.model_strong_fallback),
     ]
-    return [
-        {
-            "tier": r.tier,
-            "primary": r.primary,
-            "fallback": r.fallback or None,
-            "live_keys_configured": {
-                "deepseek": bool(settings.deepseek_api_key),
-                "zhipu": bool(settings.zhipu_api_key),
-                "doubao": bool(settings.doubao_api_key),
-                "kimi": bool(settings.kimi_api_key),
-            },
-        }
-        for r in routes
-    ]
+    out = []
+    for r in routes:
+        p_provider, p_model = _spec_parts(r.primary)
+        f_provider, f_model = _spec_parts(r.fallback)
+        out.append(
+            {
+                "tier": r.tier,
+                "primary": r.primary,
+                "fallback": r.fallback or None,
+                "live_keys_configured": dict(keys),
+                "primary_provider": p_provider,
+                "primary_model": p_model,
+                "primary_key_ready": bool(keys.get(p_provider)),
+                "fallback_provider": f_provider or None,
+                "fallback_model": f_model or None,
+                "fallback_key_ready": bool(keys.get(f_provider)) if f_provider else False,
+            }
+        )
+    return out
 
 
 def _resolve_provider(spec: str) -> tuple[str, str, str, str]:

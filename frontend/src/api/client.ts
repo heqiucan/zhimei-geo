@@ -1,5 +1,9 @@
 import type {
+  AgentsOverview,
   AuthSession,
+  ComplianceScanResult,
+  GatewayOverview,
+  GroundingPreview,
   GeoBatchItem,
   GeoObservationItem,
   GeoProject,
@@ -337,6 +341,17 @@ export const api = {
       `/api/v1/geo/projects/${projectId}/workflow/tasks/${taskId}/run`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
+  workflowAgents: (projectId: string) =>
+    request<AgentsOverview>(`/api/v1/geo/projects/${projectId}/workflow/agents`),
+  gatewayOverview: (projectId: string) =>
+    request<GatewayOverview>(`/api/v1/geo/projects/${projectId}/workflow/gateway`),
+  groundingPreview: (projectId: string) =>
+    request<GroundingPreview>(`/api/v1/geo/projects/${projectId}/workflow/agents/grounding/preview`),
+  complianceTryScan: (projectId: string, text: string) =>
+    request<ComplianceScanResult>(`/api/v1/geo/projects/${projectId}/workflow/agents/compliance/scan`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
   listWorkflowDrafts: (projectId: string) =>
     request<WorkflowDraftItem[]>(`/api/v1/geo/projects/${projectId}/workflow/drafts`),
   createDraftRevision: (

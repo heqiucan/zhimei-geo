@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { AuthSession, GeoProject } from '../api/types';
 import { getViewLabel, roleLabels, sidebarGroups, type ShellView } from './navigation';
+import './dev-chip.css';
 
 const SIDEBAR_COLLAPSE_KEY = 'zhimei_geo_sidebar_collapsed';
 
@@ -20,6 +21,7 @@ interface AppShellProps {
   view: ShellView;
   theme: 'dark' | 'light';
   returnUrl?: string;
+  devDbNote?: string;
   onToggleTheme: () => void;
   onSelectProject: (projectId: string) => void;
   onNavigate: (view: ShellView) => void;
@@ -34,6 +36,7 @@ export default function AppShell({
   view,
   theme,
   returnUrl,
+  devDbNote,
   onToggleTheme,
   onSelectProject,
   onNavigate,
@@ -181,6 +184,12 @@ export default function AppShell({
           </nav>
 
           <div className="topbar-right" style={{ flexWrap: 'nowrap', flexShrink: 0 }}>
+            {devDbNote && (
+              <span className="dev-chip" title={`${devDbNote}（配置 .env 并启动 PostgreSQL 后重启即可切回正式库）`}>
+                <i />
+                DEV · SQLite
+              </span>
+            )}
             <span className="quota-pill" style={{ whiteSpace: 'nowrap' }}>
               剩余监测额度：{remainingQuota} / {organization.monthly_probe_quota}
             </span>
@@ -204,7 +213,9 @@ export default function AppShell({
           </div>
         </header>
 
-        <main className="main-container">{children}</main>
+        <main className={`main-container ${view === 'content_studio' || view === 'content' ? 'wide' : ''}`}>
+          {children}
+        </main>
       </div>
     </div>
   );
