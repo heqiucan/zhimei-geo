@@ -18,8 +18,7 @@ if (-not (Test-Path -LiteralPath $python)) {
 }
 
 if (-not (Test-Path -LiteralPath $envFile)) {
-    Write-Warning '未检测到 .env 文件，请先复制 .env.example 为 .env 并填入本机 PostgreSQL 的 DATABASE_URL。'
-    exit 1
+    Write-Warning '未检测到 .env 文件，将以本地开发兜底模式启动（免登录 + 本地 SQLite 兜底库）；如需连接本机 PostgreSQL，请复制 .env.example 为 .env 并填入 DATABASE_URL。'
 }
 
 $isRunning = $false
@@ -84,13 +83,23 @@ if ($needsBuild) {
 Push-Location $root
 try {
     Write-Host '正在检查本机 PostgreSQL 数据库连通性...' -ForegroundColor Cyan
-    & $python scripts/init_db.py --check
-    if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL 数据库连接失败，请检查 .env 中的 DATABASE_URL 与数据库服务状态。' }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $python scripts/init_db.py --check 2>$null
+        $pgExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($pgExit -ne 0) {
+        Write-Warning '本机 PostgreSQL 未就绪，后端将自动切换本地 SQLite 兜底库（tmp/dev_local_fallback.sqlite3）继续启动。'
+    }
 
     Write-Host ''
     Write-Host '======================================================' -ForegroundColor Magenta
     Write-Host "  智媒 GEO · 医美企业版 正在启动: $baseUrl" -ForegroundColor Green
-    Write-Host '  默认演示账号: admin@demo-clinic.local / 123456' -ForegroundColor Yellow
+    Write-Host '  本地开发免登录已开启：打开浏览器自动进入工作台' -ForegroundColor Yellow
+    Write-Host '  （如需关闭免登录恢复账号密码页，请在 .env 设置 DEV_AUTO_LOGIN=false）' -ForegroundColor Gray
     Write-Host '  提示: 按 Ctrl + C 或关闭本窗口即可停止服务' -ForegroundColor Gray
     Write-Host '======================================================' -ForegroundColor Magenta
     Write-Host ''

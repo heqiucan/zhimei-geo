@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.app.core.audit import record_audit
+from backend.app.core.bootstrap import ensure_demo_session_target
 from backend.app.core.config import get_settings
 from backend.app.core.database import get_db
 from backend.app.core.models import GeoProject, Membership, Organization, User
@@ -99,6 +100,28 @@ def share_guest_login(db: Session = Depends(get_db)) -> dict:
     if org is None or org.status != "active":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="演示空间不可用。")
 
+    token = create_access_token(user_id=user.id, org_id=org.id, role=membership.role)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "user_id": user.id,
+            "email": user.email,
+            "full_name": user.full_name,
+            "role": membership.role,
+        },
+        "organization": _org_summary(db, org),
+    }
+
+
+@router.post("/dev-session")
+def dev_auto_login(db: Session = Depends(get_db)) -> dict:
+    """Passwordless local development session strictly restricted to APP_ENV=development & DEV_AUTO_LOGIN=true."""
+    settings = get_settings()
+    if settings.app_env != "development" or not settings.dev_auto_login:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    user, membership, org = ensure_demo_session_target(db)
     token = create_access_token(user_id=user.id, org_id=org.id, role=membership.role)
     return {
         "access_token": token,

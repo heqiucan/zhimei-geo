@@ -176,3 +176,78 @@ def test_alembic_upgrade_head_creates_all_tables(tmp_path):
         "geo_publications",
     ):
         assert expected in tables
+
+
+def test_dev_auto_login_and_production_guard(client, monkeypatch):
+    from backend.app.core.config import get_settings
+
+    # Default APP_ENV=development & DEV_AUTO_LOGIN=true -> auto-seeds fictional demo org on empty DB & mints JWT
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert health.json()["dev_auto_login"] is True
+
+    res = client.post("/api/v1/auth/dev-session")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["user"]["email"] == "admin@demo-clinic.local"
+    assert body["user"]["role"] == "org_admin"
+
+    # Returned JWT unlocks protected project endpoints normally
+    projects = client.get("/api/v1/geo/projects", headers=_headers(body["access_token"]))
+    assert projects.status_code == 200
+    assert len(projects.json()) >= 2
+
+    # Explicitly disabling DEV_AUTO_LOGIN or switching to production returns 404
+    monkeypatch.setenv("DEV_AUTO_LOGIN", "false")
+    get_settings.cache_clear()
+    try:
+        assert client.get("/api/health").json()["dev_auto_login"] is False
+        assert client.post("/api/v1/auth/dev-session").status_code == 404
+    finally:
+        monkeypatch.delenv("DEV_AUTO_LOGIN", raising=False)
+        get_settings.cache_clear()
+
+    monkeypatch.setenv("APP_ENV", "production")
+    get_settings.cache_clear()
+    try:
+        assert client.get("/api/health").json()["dev_auto_login"] is False
+        assert client.post("/api/v1/auth/dev-session").status_code == 404
+    finally:
+        monkeypatch.delenv("APP_ENV", raising=False)
+        get_settings.cache_clear()
+
+
+def test_local_sqlite_fallback_in_dev_only(tmp_path):
+    import pytest
+    from backend.app.core.bootstrap import initialize_runtime_database
+    from backend.app.core.config import Settings
+    from backend.app.core.database import get_engine
+
+    unreachable_pg = "postgresql+psycopg://postgres:bad@127.0.0.1:1/nonexistent_db"
+    fallback_file = tmp_path / "fallback_dev.sqlite3"
+
+    dev_settings = Settings(
+        _env_file=None,
+        app_env="development",
+        database_url=unreachable_pg,
+        dev_auto_login=True,
+        allow_local_sqlite_fallback=True,
+    )
+    mode, reason = initialize_runtime_database(dev_settings, fallback_path=fallback_file)
+    try:
+        assert mode == "sqlite_fallback"
+        assert reason is not None
+        assert fallback_file.is_file()
+    finally:
+        get_engine().dispose()
+
+    prod_settings = Settings(
+        _env_file=None,
+        app_env="production",
+        database_url=unreachable_pg,
+        dev_auto_login=True,
+        allow_local_sqlite_fallback=True,
+    )
+    with pytest.raises(Exception):
+        initialize_runtime_database(prod_settings, fallback_path=tmp_path / "never_created.sqlite3")
+    assert not (tmp_path / "never_created.sqlite3").exists()

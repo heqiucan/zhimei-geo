@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 720
     auth_provider: str = "local_jwt"
 
+    # Local development ergonomics (strictly ignored when APP_ENV != 'development'):
+    dev_auto_login: bool = True
+    allow_local_sqlite_fallback: bool = True
+
     model_fast_primary: str = "deepseek:deepseek-chat"
     model_fast_fallback: str = ""
     model_strong_primary: str = "deepseek:deepseek-chat"

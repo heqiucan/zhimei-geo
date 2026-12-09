@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.app.core.bootstrap import initialize_runtime_database
 from backend.app.core.config import REPO_ROOT, get_settings, validate_jwt_secret
 from backend.app.core.database import configure_database
 
@@ -31,12 +32,22 @@ def create_app(
 ) -> FastAPI:
     settings = get_settings()
     validate_jwt_secret(settings)
-    configure_database(database_url or settings.database_url)
+    explicit_db = database_url is not None
+    runtime_db_state: dict[str, str | None] = {
+        "db_mode": "sqlite" if (database_url or settings.database_url).startswith("sqlite") else "postgresql",
+        "db_fallback_reason": None,
+    }
+    if explicit_db:
+        configure_database(database_url)
     monitor_runtime = MonitorRuntime(scheduler_enabled=enable_scheduler)
     set_monitor_runtime(monitor_runtime)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
+        if not explicit_db:
+            mode, reason = initialize_runtime_database(get_settings())
+            runtime_db_state["db_mode"] = mode
+            runtime_db_state["db_fallback_reason"] = reason
         set_monitor_runtime(monitor_runtime)
         application.state.monitor_runtime = monitor_runtime
         await monitor_runtime.start()
@@ -62,12 +73,16 @@ def create_app(
 
     @app.get("/api/health", tags=["system"])
     def health() -> dict:
+        current_settings = get_settings()
         return {
             "service": "zhimei-geo",
             "status": "ok",
             "stage": "modules-1-6",
-            "auth_provider": settings.auth_provider,
-            "share_preview": settings.app_env == "share_preview",
+            "auth_provider": current_settings.auth_provider,
+            "share_preview": current_settings.app_env == "share_preview",
+            "dev_auto_login": current_settings.app_env == "development" and current_settings.dev_auto_login,
+            "db_mode": runtime_db_state["db_mode"],
+            "db_fallback_reason": runtime_db_state["db_fallback_reason"],
         }
 
     app.include_router(auth_router)
