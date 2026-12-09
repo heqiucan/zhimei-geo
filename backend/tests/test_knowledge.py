@@ -226,6 +226,7 @@ def test_knowledge_rbac_and_tenant_isolation(client, seeded_orgs):
             "full_name": "运营小张",
             "password": "OpKb@1234",
             "role": "operator",
+            "allowed_project_ids": [project_id],
         },
     )
     assert op_create.status_code == 201

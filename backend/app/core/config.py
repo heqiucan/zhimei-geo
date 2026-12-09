@@ -1,10 +1,14 @@
 """Application settings loaded from environment / .env file."""
 from functools import lru_cache
+import logging
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_DEV_JWT_SECRET = "dev-only-change-me-in-production-32bytes-minimum"
+_DEV_ENVIRONMENTS = frozenset({"development", "dev", "test", "testing", "share_preview"})
+logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -22,7 +26,7 @@ class Settings(BaseSettings):
     # Default targets local PostgreSQL; override in .env with real credentials.
     database_url: str = "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/zhimei_geo"
 
-    jwt_secret_key: str = "dev-only-change-me-in-production-32bytes-minimum"
+    jwt_secret_key: str = DEFAULT_DEV_JWT_SECRET
     jwt_expire_minutes: int = 720
     auth_provider: str = "local_jwt"
 
@@ -56,6 +60,20 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+
+def validate_jwt_secret(settings: Settings) -> None:
+    """Reject default or weak JWT secrets outside local development/test environments."""
+    env = (settings.app_env or "").strip().lower()
+    secret = (settings.jwt_secret_key or "").strip()
+    is_weak = secret == DEFAULT_DEV_JWT_SECRET or len(secret.encode("utf-8")) < 32
+    if not is_weak:
+        return
+    if env not in _DEV_ENVIRONMENTS:
+        raise RuntimeError(
+            "安全拒绝启动：生产环境严禁使用默认或短于 32 字节的 JWT_SECRET_KEY，请通过环境变量注入强随机密钥。"
+        )
+    logger.warning("Running with default/weak JWT_SECRET_KEY in %s mode; never use this in production.", env or "dev")
 
 
 @lru_cache(maxsize=1)

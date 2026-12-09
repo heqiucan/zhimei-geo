@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import secrets
 from typing import Callable
+import uuid
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -20,6 +21,8 @@ from backend.app.core.database import get_db
 from backend.app.core.models import Membership, Organization, User
 
 bearer_scheme = HTTPBearer(auto_error=False)
+JWT_ISSUER = "zhimei-geo"
+JWT_AUDIENCE = "zhimei-geo-api"
 
 
 def hash_password(password: str) -> str:
@@ -48,6 +51,9 @@ def create_access_token(*, user_id: str, org_id: str, role: str) -> str:
         "sub": user_id,
         "org_id": org_id,
         "role": role,
+        "iss": JWT_ISSUER,
+        "aud": JWT_AUDIENCE,
+        "jti": uuid.uuid4().hex,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(minutes=settings.jwt_expire_minutes)).timestamp()),
     }
@@ -65,7 +71,7 @@ class CurrentUser:
     allowed_project_ids: tuple[str, ...]
 
     def can_access_project(self, project_id: str) -> bool:
-        if self.role == "org_admin" or not self.allowed_project_ids:
+        if self.role == "org_admin" or "*" in self.allowed_project_ids:
             return True
         return project_id in self.allowed_project_ids
 
@@ -79,7 +85,13 @@ def get_current_user(
 
     settings = get_settings()
     try:
-        payload = jwt.decode(credentials.credentials, settings.jwt_secret_key, algorithms=["HS256"])
+        payload = jwt.decode(
+            credentials.credentials,
+            settings.jwt_secret_key,
+            algorithms=["HS256"],
+            issuer=JWT_ISSUER,
+            audience=JWT_AUDIENCE,
+        )
         user_id = str(payload["sub"])
         org_id = str(payload["org_id"])
     except Exception as exc:

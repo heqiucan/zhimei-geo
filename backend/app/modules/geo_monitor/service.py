@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from backend.app.core.audit import record_audit
@@ -889,7 +889,12 @@ def run_online_batch(
     batch.failed_count = failed_count
     batch.status = "completed" if failed_count == 0 else "partial_failed"
     batch.finished_at = utc_now()
-    org.monthly_probe_used += valid_count
+    if valid_count > 0:
+        db.execute(
+            update(Organization)
+            .where(Organization.id == current.org_id)
+            .values(monthly_probe_used=Organization.monthly_probe_used + valid_count)
+        )
 
     record_audit(
         db,
@@ -1080,9 +1085,14 @@ def retry_failed_observation(
         batch.failed_count = max(0, batch.failed_count - 1)
         if batch.failed_count == 0:
             batch.status = "completed"
-        org = db.get(Organization, current.org_id)
-        if org:
-            org.monthly_probe_used += 1
+        db.execute(
+            update(Organization)
+            .where(
+                Organization.id == current.org_id,
+                Organization.monthly_probe_used < Organization.monthly_probe_quota,
+            )
+            .values(monthly_probe_used=Organization.monthly_probe_used + 1)
+        )
     db.flush()
     record_audit(
         db,

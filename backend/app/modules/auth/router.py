@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from backend.app.core.audit import record_audit
 from backend.app.core.config import get_settings
 from backend.app.core.database import get_db
-from backend.app.core.models import Membership, Organization, User
+from backend.app.core.models import GeoProject, Membership, Organization, User
 from backend.app.core.security import (
     CurrentUser,
     create_access_token,
@@ -116,7 +116,8 @@ def share_guest_login(db: Session = Depends(get_db)) -> dict:
 @router.get("/me")
 def me(current: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
     org = db.get(Organization, current.org_id)
-    assert org is not None
+    if org is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="所属企业空间不存在或不可用。")
     return {
         "user": {
             "user_id": current.user_id,
@@ -161,7 +162,8 @@ def create_member(
     db: Session = Depends(get_db),
 ) -> dict:
     org = db.get(Organization, current.org_id)
-    assert org is not None
+    if org is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="所属企业空间不存在或不可用。")
     active_seats = db.scalar(
         select(func.count(Membership.id)).where(
             Membership.org_id == current.org_id, Membership.is_active.is_(True)
@@ -174,6 +176,24 @@ def create_member(
     if db.scalar(select(User).where(User.email == email)) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该邮箱账号已存在。")
 
+    cleaned_project_ids = list(dict.fromkeys(pid.strip() for pid in payload.allowed_project_ids if pid and pid.strip()))
+    explicit_project_ids = [pid for pid in cleaned_project_ids if pid != "*"]
+    if explicit_project_ids:
+        owned_ids = set(
+            db.scalars(
+                select(GeoProject.id).where(
+                    GeoProject.org_id == current.org_id,
+                    GeoProject.id.in_(explicit_project_ids),
+                )
+            ).all()
+        )
+        invalid_ids = [pid for pid in explicit_project_ids if pid not in owned_ids]
+        if invalid_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"allowed_project_ids 包含不属于当前企业的院区项目 ID：{', '.join(invalid_ids[:3])}",
+            )
+
     user = User(email=email, full_name=payload.full_name.strip(), password_hash=hash_password(payload.password))
     db.add(user)
     db.flush()
@@ -181,7 +201,7 @@ def create_member(
         org_id=current.org_id,
         user_id=user.id,
         role=payload.role,
-        allowed_project_ids=payload.allowed_project_ids,
+        allowed_project_ids=cleaned_project_ids,
     )
     db.add(mem)
     db.flush()

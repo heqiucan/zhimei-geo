@@ -17,7 +17,7 @@ import logging
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from backend.app.core.audit import record_audit
@@ -728,11 +728,21 @@ class MonitorRuntime:
             effective_error = probe_result.error_code
             effective_answer = probe_result.answer_text
 
-            if effective_status == "ok" and org.monthly_probe_used >= org.monthly_probe_quota:
-                quota_exhausted = True
-                effective_status = "failed"
-                effective_error = "QUOTA_EXHAUSTED"
-                effective_answer = "本月企业监测额度已耗尽，本条样本未计入分母且未扣费。"
+            if effective_status == "ok":
+                # Atomic conditional UPDATE prevents multi-worker / concurrent quota overspend.
+                claim_res = session.execute(
+                    update(Organization)
+                    .where(
+                        Organization.id == batch.org_id,
+                        Organization.monthly_probe_used < Organization.monthly_probe_quota,
+                    )
+                    .values(monthly_probe_used=Organization.monthly_probe_used + 1)
+                )
+                if claim_res.rowcount == 0:
+                    quota_exhausted = True
+                    effective_status = "failed"
+                    effective_error = "QUOTA_EXHAUSTED"
+                    effective_answer = "本月企业监测额度已耗尽，本条样本未计入分母且未扣费。"
 
             p0_sample: dict[str, str] | None = None
             if effective_status == "ok":
@@ -751,7 +761,6 @@ class MonitorRuntime:
                 batch.valid_count += 1
                 if is_retry:
                     batch.failed_count = max(0, batch.failed_count - 1)
-                org.monthly_probe_used += 1
                 if parsed["risk_level"] == "p0":
                     p0_sample = {
                         "question_id": question_id,

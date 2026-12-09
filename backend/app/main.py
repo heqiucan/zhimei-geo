@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.app.core.config import REPO_ROOT, get_settings
+from backend.app.core.config import REPO_ROOT, get_settings, validate_jwt_secret
 from backend.app.core.database import configure_database
+
+logger = logging.getLogger(__name__)
 from backend.app.modules.auth.router import router as auth_router
 from backend.app.modules.geo_monitor.router import router as geo_monitor_router
 from backend.app.modules.geo_monitor.scheduler import MonitorRuntime, set_monitor_runtime
@@ -27,6 +30,7 @@ def create_app(
     enable_scheduler: bool | None = None,
 ) -> FastAPI:
     settings = get_settings()
+    validate_jwt_secret(settings)
     configure_database(database_url or settings.database_url)
     monitor_runtime = MonitorRuntime(scheduler_enabled=enable_scheduler)
     set_monitor_runtime(monitor_runtime)
@@ -75,16 +79,28 @@ def create_app(
 
     dist_dir = frontend_dist or (REPO_ROOT / "frontend" / "dist")
     if dist_dir.exists():
-        assets_dir = dist_dir / "assets"
+        dist_root = dist_dir.resolve()
+        assets_dir = dist_root / "assets"
         if assets_dir.exists():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
         @app.get("/{full_path:path}", include_in_schema=False)
         def serve_spa(full_path: str):
-            target = dist_dir / full_path
-            if full_path and target.is_file():
-                return FileResponse(str(target))
-            return FileResponse(str(dist_dir / "index.html"))
+            normalized = full_path.lstrip("/")
+            if normalized == "api" or normalized.startswith("api/"):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+            if normalized:
+                if ".." in Path(normalized).parts or "\\" in normalized:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+                try:
+                    resolved = (dist_root / normalized).resolve()
+                except OSError as exc:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found") from exc
+                if not resolved.is_relative_to(dist_root):
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+                if resolved.is_file():
+                    return FileResponse(str(resolved))
+            return FileResponse(str(dist_root / "index.html"))
 
     return app
 

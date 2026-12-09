@@ -23,6 +23,7 @@ from backend.app.modules.knowledge.schemas import (
 
 router = APIRouter(prefix="/api/v1/kb", tags=["knowledge"])
 MAX_IMPORT_BYTES = 8 * 1024 * 1024  # 8 MB
+MAX_RAW_TEXT_BYTES = 512 * 1024  # 512 KB pasted raw_text guard
 
 
 def _parse_selected_indices(raw: str | None) -> list[int] | None:
@@ -192,6 +193,11 @@ async def import_sources_file(
                 status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                 detail="上传文件超过 8MB 上限，请拆分后导入。",
             )
+    if raw_text is not None and len(raw_text.encode("utf-8")) > MAX_RAW_TEXT_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="粘贴文本超过 512KB 上限，请改用文件上传或拆分后导入。",
+        )
     indices = _parse_selected_indices(selected_indices)
     return service.import_sources_file(
         db,

@@ -95,6 +95,16 @@ def load_approved_project_facts(db: Session, *, org_id: str, project_id: str) ->
     return facts
 
 
+def _parse_bool_flag(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes")
+    return False
+
+
 def parse_reviewer_json(raw_text: str) -> dict | None:
     cleaned = (raw_text or "").strip()
     if not cleaned:
@@ -111,9 +121,10 @@ def parse_reviewer_json(raw_text: str) -> dict | None:
             return None
     if not isinstance(parsed, dict) or "has_conflict" not in parsed:
         return None
+    has_conflict = _parse_bool_flag(parsed.get("has_conflict"))
     return {
-        "has_conflict": bool(parsed.get("has_conflict")),
-        "severity": str(parsed.get("severity") or ("p0" if parsed.get("has_conflict") else "none")).lower(),
+        "has_conflict": has_conflict,
+        "severity": str(parsed.get("severity") or ("p0" if has_conflict else "none")).lower(),
         "conflicting_fact_ids": [str(x) for x in (parsed.get("conflicting_fact_ids") or []) if x],
         "reason": str(parsed.get("reason") or "").strip(),
     }

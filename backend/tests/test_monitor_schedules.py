@@ -129,7 +129,14 @@ def test_schedule_crud_rbac_soft_delete_and_cross_tenant_isolation(client, seede
         viewer = User(email="viewer_a@test.local", full_name="只读成员", password_hash=hash_password("PassV@123"))
         session.add(viewer)
         session.flush()
-        session.add(Membership(org_id=seeded_orgs["org_a"], user_id=viewer.id, role="viewer"))
+        session.add(
+            Membership(
+                org_id=seeded_orgs["org_a"],
+                user_id=viewer.id,
+                role="viewer",
+                allowed_project_ids=[project_id],
+            )
+        )
         session.commit()
     finally:
         session.close()

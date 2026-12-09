@@ -89,20 +89,21 @@ def _parse_date_value(raw: str) -> datetime | None:
     s = (raw or "").strip()
     if not s:
         return None
-    # Excel serial date (e.g. 46022 -> 2025-12-31)
+    # Excel serial date (e.g. 46022 -> 2025-12-31 23:59:59+08:00 stored as UTC)
+    cn_tz = timezone(timedelta(hours=8))
     if re.fullmatch(r"\d{5}(?:\.\d+)?", s):
         try:
             serial = float(s)
             if 30000 <= serial <= 70000:
-                dt = datetime(1899, 12, 30, tzinfo=timezone.utc) + timedelta(days=int(serial))
-                return dt.replace(hour=23, minute=59, second=59)
+                dt = datetime(1899, 12, 30, tzinfo=cn_tz) + timedelta(days=int(serial))
+                return dt.replace(hour=23, minute=59, second=59).astimezone(timezone.utc)
         except ValueError:
             pass
     m = BARE_DATE_RE.match(s) or DATE_EXTRACT_RE.search(s)
     if m:
         try:
             y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            return datetime(y, mo, d, 23, 59, 59, tzinfo=timezone.utc)
+            return datetime(y, mo, d, 23, 59, 59, tzinfo=cn_tz).astimezone(timezone.utc)
         except ValueError:
             return None
     try:
@@ -126,7 +127,8 @@ def _extract_expiry_from_text(text: str) -> datetime | None:
     if not m:
         return None
     try:
-        return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), 23, 59, 59, tzinfo=timezone.utc)
+        cn_tz = timezone(timedelta(hours=8))
+        return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), 23, 59, 59, tzinfo=cn_tz).astimezone(timezone.utc)
     except ValueError:
         return None
 

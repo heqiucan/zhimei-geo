@@ -22,6 +22,7 @@ from backend.app.core.models import (
     KnowledgeSource,
     KnowledgeSourceVersion,
 )
+from backend.app.modules.geo_monitor.alerts import mask_webhook_url, validate_webhook_url
 
 logger = logging.getLogger(__name__)
 EXPIRING_SOON_DAYS = 30
@@ -43,6 +44,12 @@ def send_expiry_alert_webhook(
     target = (webhook_url or "").strip() or get_settings().alert_webhook_url.strip()
     if not target:
         return False, "NO_WEBHOOK_CONFIGURED"
+
+    try:
+        safe_target = validate_webhook_url(target, resolve_dns=True)
+    except ValueError as exc:
+        logger.warning("KB expiry webhook blocked by SSRF guard (%s): %s", mask_webhook_url(target), exc)
+        return False, "SSRF_BLOCKED"
 
     lines = [f"【智媒 GEO · 医美证照到期预警】院区项目：{project_name}"]
     if expired_items:
@@ -68,8 +75,8 @@ def send_expiry_alert_webhook(
         },
     }
     try:
-        with httpx.Client(timeout=8.0) as client:
-            resp = client.post(target, json=payload)
+        with httpx.Client(timeout=8.0, follow_redirects=False) as client:
+            resp = client.post(safe_target, json=payload)
             if 200 <= resp.status_code < 300:
                 return True, f"HTTP_{resp.status_code}"
             return False, f"HTTP_{resp.status_code}"
@@ -138,7 +145,8 @@ def check_expiring_credentials_once(
         if ver.status not in ("approved", "expired"):
             continue
         exp = _aware_utc(ver.expires_at)
-        assert exp is not None
+        if exp is None:
+            continue
         days_left = (exp - now).days
         if exp < now:
             state = "expired"
@@ -152,7 +160,10 @@ def check_expiring_credentials_once(
         if sid in recently_alerted:
             continue
 
-        bucket = by_project.setdefault(src.project_id, {"expiring": [], "expired": [], "org_id": [src.org_id]})  # type: ignore[dict-item]
+        bucket = by_project.setdefault(
+            src.project_id,
+            {"expiring": [], "expired": [], "pending": [], "org_id": src.org_id},  # type: ignore[dict-item]
+        )
         entry = {
             "source_id": src.id,
             "title": src.title,
@@ -166,19 +177,10 @@ def check_expiring_credentials_once(
             bucket["expired"].append(entry)
         else:
             bucket["expiring"].append(entry)
-
-        record_audit(
-            db,
-            org_id=src.org_id,
-            actor_user_id=None,
-            action="kb_source.expiry_alerted",
-            target_type="kb_source",
-            target_id=src.id,
-            detail=entry,
-        )
-        newly_alerted += 1
+        bucket["pending"].append(entry)
 
     webhook_sent = False
+    audit_written = False
     for pid, bucket in by_project.items():
         proj = db.get(GeoProject, pid)
         if proj is None:
@@ -191,7 +193,7 @@ def check_expiring_credentials_once(
                 GeoMonitorSchedule.p0_alert_webhook != "",
             )
         )
-        ok, _ = send_expiry_alert_webhook(
+        ok, status_code = send_expiry_alert_webhook(
             webhook_url=sched_hook or "",
             project_name=proj.name,
             expiring_items=bucket["expiring"],
@@ -200,7 +202,37 @@ def check_expiring_credentials_once(
         if ok:
             webhook_sent = True
 
-    if newly_alerted > 0:
+        # Only persist 24h dedup audit entries after delivery succeeds (or when no webhook is configured).
+        # If webhook delivery fails, do NOT suppress alerts for 24h — record failure and retry next cycle.
+        if ok or status_code == "NO_WEBHOOK_CONFIGURED":
+            for entry in bucket["pending"]:
+                record_audit(
+                    db,
+                    org_id=str(bucket["org_id"]),
+                    actor_user_id=None,
+                    action="kb_source.expiry_alerted",
+                    target_type="kb_source",
+                    target_id=entry["source_id"],
+                    detail={**entry, "delivery_status": status_code},
+                )
+                newly_alerted += 1
+                audit_written = True
+        else:
+            record_audit(
+                db,
+                org_id=str(bucket["org_id"]),
+                actor_user_id=None,
+                action="kb_source.expiry_alert_failed",
+                target_type="geo_project",
+                target_id=pid,
+                detail={
+                    "reason": status_code,
+                    "source_ids": [e["source_id"] for e in bucket["pending"]],
+                },
+            )
+            audit_written = True
+
+    if audit_written:
         db.commit()
 
     return {
