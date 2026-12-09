@@ -6,6 +6,7 @@ import AppShell from './app/AppShell';
 import type { ShellView } from './app/navigation';
 import LoginPage from './features/auth/LoginPage';
 import OrgMembersPage from './features/auth/OrgMembersPage';
+import './features/auth/admin.css';
 import ContentPage from './features/geo/content/ContentPage';
 import KnowledgePage from './features/geo/knowledge/KnowledgePage';
 import MonitorPage from './features/geo/monitor/MonitorPage';
@@ -157,10 +158,10 @@ export default function App() {
         const h = await api.health();
         if (cancelled) return;
         setDevAutoLogin(Boolean(h.dev_auto_login));
+        // 开发环境的数据库降级仅在顶栏以低调的 DEV 标签提示，不再占用主工作区。
         setDbFallbackNote(
           h.db_mode === 'sqlite_fallback'
-            ? h.db_fallback_reason ||
-                '当前未检测到本机 PostgreSQL，已自动使用本地 SQLite 兜底库（tmp/dev_local_fallback.sqlite3）运行。'
+            ? h.db_fallback_reason || '本机 PostgreSQL 不可用，当前使用本地 SQLite 兜底库。'
             : ''
         );
 
@@ -244,19 +245,24 @@ export default function App() {
       const adminTab: 'projects' | 'members' =
         view === 'members' && session.user.role === 'org_admin' ? 'members' : 'projects';
       return (
-        <>
-          <section className="card">
-            <div className="section-head" style={{ marginBottom: session.user.role === 'org_admin' ? 14 : 0 }}>
-              <div>
-                <h2>院区与企业席位管理</h2>
-                <p className="muted" style={{ margin: '6px 0 0' }}>
-                  统一管理集团旗下各城市院区 GEO 项目、品牌词/医生/竞品词典及企业成员席位权限。
-                </p>
-              </div>
-              <span className="badge">
-                已用席位 {session.organization.active_seats} / {session.organization.max_seats}
-              </span>
+        <div className="adm-page">
+          <header className="adm-head">
+            <div>
+              <h2>院区与席位管理</h2>
+              <p>管理各城市院区的监测词典，以及团队成员的账号和权限。</p>
             </div>
+            <div className="adm-seats">
+              <span>
+                已用席位 <strong>{session.organization.active_seats}</strong> / {session.organization.max_seats}
+              </span>
+              <progress
+                aria-label="席位使用情况"
+                value={session.organization.active_seats}
+                max={session.organization.max_seats || 1}
+              />
+            </div>
+          </header>
+
             {session.user.role === 'org_admin' && (
               <SubTabBar<'projects' | 'members'>
                 active={adminTab}
@@ -277,10 +283,13 @@ export default function App() {
                 ]}
               />
             )}
-          </section>
 
           {adminTab === 'members' ? (
-            <OrgMembersPage onMembersChanged={() => void loadWorkspace()} />
+            <OrgMembersPage
+              currentUserId={session.user.user_id}
+              maxSeats={session.organization.max_seats}
+              onMembersChanged={() => void loadWorkspace()}
+            />
           ) : (
             <ProjectsPage
               projects={projects}
@@ -295,7 +304,7 @@ export default function App() {
               }}
             />
           )}
-        </>
+        </div>
       );
     }
     if (view === 'overview') {
@@ -345,6 +354,7 @@ export default function App() {
         view={view}
         theme={theme}
         returnUrl={hostParams.returnUrlParam}
+        devDbNote={dbFallbackNote}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onSelectProject={(projectId) => {
           const nextView = view === 'projects' || view === 'members' ? 'overview' : view;
@@ -353,32 +363,6 @@ export default function App() {
         onNavigate={(nextView) => navigate(nextView)}
         onLogout={handleLogout}
       >
-        {dbFallbackNote && (
-          <div
-            className="alert warning"
-            role="status"
-            style={{
-              marginBottom: 14,
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 12,
-            }}
-          >
-            <span>
-              <strong>本地兜底库模式：</strong>
-              {dbFallbackNote}（配置 <code>.env</code> 并启动 PostgreSQL 后重启即可切回正式库）
-            </span>
-            <button
-              type="button"
-              className="btn sm"
-              onClick={() => setDbFallbackNote('')}
-              style={{ flexShrink: 0 }}
-            >
-              知道了
-            </button>
-          </div>
-        )}
         {renderContent()}
       </AppShell>
       <FloatingToast message={toast} onClose={() => setToast('')} />

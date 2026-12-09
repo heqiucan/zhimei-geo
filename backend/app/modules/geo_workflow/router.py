@@ -6,8 +6,9 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
 from backend.app.core.security import CurrentUser, get_current_user, require_roles
-from backend.app.modules.geo_workflow import service
+from backend.app.modules.geo_workflow import agents, gateway_view, service
 from backend.app.modules.geo_workflow.schemas import (
+    ComplianceTryRequest,
     DraftItem,
     DraftRevisionCreateRequest,
     PublicationCreateRequest,
@@ -105,3 +106,41 @@ def record_publication(
     db: Session = Depends(get_db),
 ) -> DraftItem:
     return service.record_publication(db, current, project_id, draft_id, payload)
+
+
+@router.get("/agents")
+def agents_overview(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    return agents.agents_overview(db, current, project_id)
+
+
+@router.get("/agents/grounding/preview")
+def grounding_preview(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    return agents.preview_grounding_facts(db, current, project_id)
+
+
+@router.post("/agents/compliance/scan")
+def compliance_try_scan(
+    project_id: str,
+    payload: ComplianceTryRequest,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    return agents.try_compliance_scan(db, current, project_id, payload.text)
+
+
+@router.get("/gateway")
+def gateway_overview(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    return gateway_view.gateway_overview(db, current, project_id)
+

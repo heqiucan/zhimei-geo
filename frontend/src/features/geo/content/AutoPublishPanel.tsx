@@ -71,19 +71,14 @@ export default function AutoPublishPanel({
     'official_cms',
   ]);
   const [publishMode, setPublishMode] = useState<'immediate' | 'scheduled'>('scheduled');
-  const [scheduleTime, setScheduleTime] = useState('2026-12-05T10:00');
+  const [scheduleTime, setScheduleTime] = useState(() => {
+    // 默认明天 10:00（本地时间）
+    const d = new Date(Date.now() + 86400000);
+    const two = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T10:00`;
+  });
   const [autoReprobe, setAutoReprobe] = useState(true);
-  const [queue, setQueue] = useState<PublishQueueItem[]>([
-    {
-      id: 'pubq_demo_1',
-      draftTitle: approvedDrafts[0]?.title || '上海旗舰院 · 执业资质与四维验真科普页（示例排期）',
-      channels: ['机构官网 CMS / Webhook', '智媒总平台矩阵分发'],
-      mode: 'scheduled',
-      scheduledAt: '每周三 10:00 定时分发',
-      autoReprobe: true,
-      status: '待 B 线接通分发执行器',
-    },
-  ]);
+  const [queue, setQueue] = useState<PublishQueueItem[]>([]);
 
   const toggleChannel = (id: string) => {
     setPickedChannels((prev) =>
@@ -106,11 +101,11 @@ export default function AutoPublishPanel({
         mode: publishMode,
         scheduledAt: publishMode === 'immediate' ? '立即推送' : scheduleTime.replace('T', ' '),
         autoReprobe,
-        status: '已加入前端排期队列（待 B 线接通 API）',
+        status: '仅为演示排期，不会实际发布，刷新后消失',
       },
       ...prev,
     ]);
-    notify('已创建审后分发排期任务（并挂载 T+7/T+14 自动复测）。');
+    notify('分发接口尚未接通：本条仅作演示，不会发布，也不会创建复测。');
   };
 
   return (
@@ -134,7 +129,7 @@ export default function AutoPublishPanel({
               </div>
             </div>
           </div>
-          <PrototypeBadge line="B 线" note="自动分发 UI 已就绪 · B 线待接渠道 API" />
+          <PrototypeBadge line="B 线" note="渠道接口尚未接通，本页操作不会实际发布" />
         </div>
       </section>
 
@@ -160,8 +155,8 @@ export default function AutoPublishPanel({
                   )}
                   {ch.name}
                 </strong>
-                <span className={`badge ${ch.connected ? 'good' : 'warn'}`}>
-                  {ch.connected ? '预置通道' : '待授权'}
+                <span className="badge warn">
+                  未接通
                 </span>
               </div>
               <span className="muted" style={{ lineHeight: 1.5 }}>{ch.desc}</span>
@@ -271,6 +266,7 @@ export default function AutoPublishPanel({
             <span className="badge">{queue.length} 项</span>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {queue.length === 0 && <div className="muted">还没有排期。</div>}
             {queue.map((item) => (
               <div
                 key={item.id}
@@ -293,7 +289,7 @@ export default function AutoPublishPanel({
                 </div>
                 <div className="muted" style={{ marginTop: 4, fontSize: 12 }}>
                   <CheckCircle2 size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
-                  {item.status} {item.autoReprobe ? '· 已关联 T+7/T+14 自动复测' : ''}
+                  {item.status}
                 </div>
               </div>
             ))}

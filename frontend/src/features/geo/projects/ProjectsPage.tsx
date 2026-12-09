@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { ArrowRight, Building2, Pencil, Plus } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowRight, Check, LayoutGrid, Pencil, Plus, Search, Table2 } from 'lucide-react';
 import { api } from '../../../api/client';
 import type { GeoProject } from '../../../api/types';
 import { SideDrawer } from '../../../shared/geoComponents';
@@ -39,6 +39,26 @@ export default function ProjectsPage({
   const [competitors, setCompetitors] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [query, setQuery] = useState('');
+  const [view, setView] = useState<'cards' | 'board'>('cards');
+  const [cityFilter, setCityFilter] = useState('');
+  const [rates, setRates] = useState<Record<string, number | null>>({});
+
+  // 每个院区的真实提及率；读取失败时显示“—”
+  useEffect(() => {
+    let cancelled = false;
+    projects.forEach((p) => {
+      api
+        .reportSummary(p.id)
+        .then((r) => {
+          if (!cancelled) setRates((prev) => ({ ...prev, [p.id]: r.mention_rate }));
+        })
+        .catch(() => undefined);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [projects]);
 
   const openCreate = () => {
     setDrawerMode('create');
@@ -87,12 +107,12 @@ export default function ProjectsPage({
         const updated = await api.updateProject(editingId, payload);
         setDrawerMode(null);
         onUpdated(updated);
-        notify('院区配置已保存到 PostgreSQL。');
+        notify('院区配置已保存。');
       } else {
         const created = await api.createProject(payload);
         setDrawerMode(null);
         onCreated(created);
-        notify('新院区项目已创建并保存到 PostgreSQL。');
+        notify('新院区项目已创建。');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存项目失败');
@@ -105,96 +125,193 @@ export default function ProjectsPage({
   const totalDoctors = projects.reduce((sum, p) => sum + p.doctor_names.length, 0);
   const totalCompetitors = projects.reduce((sum, p) => sum + p.competitors.length, 0);
 
+  const keyword = query.trim().toLowerCase();
+  const visible = projects.filter(
+    (p) =>
+      (!cityFilter || p.city === cityFilter) &&
+      [p.name, p.city, p.clinic_name, p.brand_name].join(' ').toLowerCase().includes(keyword)
+  );
+  const dictionaries = (p: GeoProject) => [
+    { label: '品牌别名', items: p.brand_aliases },
+    { label: '监测医师', items: p.doctor_names },
+    { label: '官方域名', items: p.official_domains },
+    { label: '当地竞品', items: p.competitors },
+  ];
+  const slots = projects.length * 4;
+  const filledSlots = projects.reduce((n, p) => n + dictionaries(p).filter((l) => l.items.length).length, 0);
+  const readiness = slots ? Math.round((filledSlots / slots) * 100) : 0;
+  const firstGap = projects
+    .map((p) => ({ p, gap: dictionaries(p).find((l) => !l.items.length) }))
+    .find((x) => x.gap);
+  // 同一城市固定同一颜色
+  const hue = (city: string) => [262, 205, 160, 28, 338][(city.codePointAt(0) ?? 0) % 5];
+
   return (
     <>
-      <section className="card">
-        <div className="section-head">
-          <div>
-            <h2>集团院区与 GEO 项目管理</h2>
-            <p className="muted" style={{ margin: '4px 0 0' }}>
-              按「城市院区 / 核心品项」独立维护品牌别名、执业医师、官方域名与当地竞品词典（直连 PostgreSQL）
+      {projects.length > 0 && (
+        <section className="adm-hero">
+          <div className="adm-dial" style={{ '--p': readiness } as React.CSSProperties}>
+            <strong>{readiness}%</strong>
+          </div>
+          <div className="adm-hero-text">
+            <h3>监测词典完整度</h3>
+            <p>
+              {projects.length} 个院区，{cities.length} 个城市，{totalDoctors} 位监测医师，{totalCompetitors} 家对标竞品
             </p>
           </div>
-          {canCreate && (
-            <button type="button" className="btn primary" onClick={openCreate}>
-              <Plus size={15} />
-              新建院区项目
-            </button>
-          )}
-        </div>
-      </section>
-
-      <div className="kpi-grid">
-        <div className="card">
-          <div className="muted">已纳管院区项目</div>
-          <strong style={{ fontSize: 28, display: 'block', marginTop: 6 }}>{projects.length}</strong>
-          <div className="muted">覆盖城市：{cities.join('、') || '待配置'}</div>
-        </div>
-        <div className="card">
-          <div className="muted">纳管核心执业医师</div>
-          <strong style={{ fontSize: 28, display: 'block', marginTop: 6 }}>{totalDoctors}</strong>
-          <div className="muted">用于医生实体监测与合规档案核验</div>
-        </div>
-        <div className="card">
-          <div className="muted">当地对标竞品机构</div>
-          <strong style={{ fontSize: 28, display: 'block', marginTop: 6 }}>{totalCompetitors}</strong>
-          <div className="muted">用于同城竞品声量（SOV）对照</div>
-        </div>
-      </div>
-
-      <div className="grid-2">
-        {projects.map((project) => (
-          <article key={project.id} className="card">
-            <div className="section-head" style={{ marginBottom: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <Building2 size={20} color="var(--accent)" />
-                <div>
-                  <strong>{project.name}</strong>
-                  <div className="muted">
-                    {project.city || '未填城市'} · {project.clinic_name || project.brand_name}
-                  </div>
-                </div>
-              </div>
-              <span className="badge accent">{project.domain_pack_id}</span>
-            </div>
-
-            <div className="muted" style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 14 }}>
-              <span>品牌别名：{project.brand_aliases.join('、') || '未配置'}</span>
-              <span>监测医师：{project.doctor_names.join('、') || '未配置'}</span>
-              <span>官方域名：{project.official_domains.join('、') || '未配置'}</span>
-              <span>当地竞品：{project.competitors.join('、') || '未配置'}</span>
-            </div>
-
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => onOpenProject(project.id)}
-              >
-                进入工作台
-                <ArrowRight size={14} />
-              </button>
+          {firstGap ? (
+            <div className="adm-next">
+              <span>下一步</span>
+              <strong>
+                为「{firstGap.p.name}」补充{firstGap.gap!.label}
+              </strong>
               {canCreate && (
-                <button type="button" className="btn" onClick={() => openEdit(project)}>
-                  <Pencil size={14} />
-                  编辑词典
+                <button type="button" className="btn" onClick={() => openEdit(firstGap.p)}>
+                  去补充
                 </button>
               )}
             </div>
-          </article>
-        ))}
+          ) : (
+            <div className="adm-next done">
+              <strong>所有院区词典都已配置</strong>
+            </div>
+          )}
+        </section>
+      )}
+
+      <div className="adm-toolbar">
+        <label className="adm-search">
+          <Search size={16} />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索院区、城市或品牌"
+            aria-label="搜索院区"
+          />
+        </label>
+        <div className="adm-chips" aria-label="按城市筛选">
+          {['', ...cities].map((city) => (
+            <button
+              key={city || 'all'}
+              type="button"
+              aria-pressed={cityFilter === city}
+              onClick={() => setCityFilter(city)}
+            >
+              {city || '全部城市'}
+            </button>
+          ))}
+        </div>
+        <div className="adm-views">
+          <button type="button" aria-pressed={view === 'cards'} onClick={() => setView('cards')}>
+            <LayoutGrid size={16} />
+            卡片
+          </button>
+          <button type="button" aria-pressed={view === 'board'} onClick={() => setView('board')}>
+            <Table2 size={16} />
+            配置看板
+          </button>
+        </div>
+        {canCreate && (
+          <button type="button" className="btn primary" onClick={openCreate}>
+            <Plus size={16} />
+            新建院区
+          </button>
+        )}
       </div>
 
-      {projects.length === 0 && (
-        <div className="card muted">
-          当前企业空间暂无院区项目。点击右上角“新建院区项目”创建首个医美 GEO 项目。
+      {view === 'cards' ? (
+        <div className="adm-clinics">
+          {visible.map((project) => (
+            <article key={project.id} className="adm-clinic" style={{ '--h': hue(project.city) } as React.CSSProperties}>
+              <header>
+                <span className="adm-seal" aria-hidden>
+                  {(project.city || project.name).slice(0, 1)}
+                </span>
+                <div>
+                  <h3>{project.name}</h3>
+                  <p>
+                    {project.city || '未填城市'}，{project.clinic_name || project.brand_name}
+                  </p>
+                </div>
+              </header>
+              <div className="adm-score">
+                <strong>{rates[project.id] === null || rates[project.id] === undefined ? '—' : `${rates[project.id]}%`}</strong>
+                <span>AI 回答提及率</span>
+              </div>
+              <ul className="adm-dicts">
+                {dictionaries(project).map((l) => (
+                  <li key={l.label} className={l.items.length ? 'on' : ''} title={l.items.join('、') || '未配置'}>
+                    <b>{l.items.length}</b>
+                    {l.label}
+                  </li>
+                ))}
+              </ul>
+              <footer>
+                <button type="button" className="btn primary" onClick={() => onOpenProject(project.id)}>
+                  进入工作台
+                  <ArrowRight size={15} />
+                </button>
+                {canCreate && (
+                  <button type="button" className="btn" onClick={() => openEdit(project)}>
+                    <Pencil size={15} />
+                    编辑词典
+                  </button>
+                )}
+              </footer>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <section className="card adm-board">
+          <div className="table-scroll">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>院区</th>
+                  {['品牌别名', '监测医师', '官方域名', '当地竞品'].map((h) => (
+                    <th key={h}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((p) => (
+                  <tr key={p.id}>
+                    <td>
+                      <strong>{p.name}</strong>
+                    </td>
+                    {dictionaries(p).map((l) => (
+                      <td key={l.label}>
+                        <button
+                          type="button"
+                          className={l.items.length ? 'cell on' : 'cell'}
+                          disabled={!canCreate}
+                          title={l.items.join('、') || '点击补充'}
+                          aria-label={`${p.name} ${l.label} ${l.items.length ? `${l.items.length} 条` : '未配置'}`}
+                          onClick={() => openEdit(p)}
+                        >
+                          {l.items.length ? <Check size={15} /> : <Plus size={15} />}
+                          {l.items.length ? `${l.items.length} 条` : '待补充'}
+                        </button>
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {visible.length === 0 && (
+        <div className="adm-empty">
+          {projects.length === 0 ? '还没有院区项目。新建第一个院区后即可开始监测。' : '没有匹配的院区。'}
         </div>
       )}
 
       {drawerMode && (
         <SideDrawer
           title={drawerMode === 'edit' ? '编辑院区实体词典' : '新建医美院区 GEO 项目'}
-          subtitle="保存后实时写入本机 PostgreSQL geo_projects 表"
+          subtitle="多个词条请用逗号分隔"
           onClose={() => setDrawerMode(null)}
         >
           {error && <div className="alert error">{error}</div>}

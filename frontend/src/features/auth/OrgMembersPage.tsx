@@ -1,14 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { UserPlus } from 'lucide-react';
+import { Plus, UserPlus } from 'lucide-react';
 import { api } from '../../api/client';
 import type { MemberItem } from '../../api/types';
 import { roleLabels } from '../../app/navigation';
+import { SideDrawer } from '../../shared/geoComponents';
 
 interface OrgMembersPageProps {
+  currentUserId: string;
+  maxSeats: number;
   onMembersChanged: () => void;
 }
 
-export default function OrgMembersPage({ onMembersChanged }: OrgMembersPageProps) {
+export default function OrgMembersPage({ currentUserId, maxSeats, onMembersChanged }: OrgMembersPageProps) {
   const [members, setMembers] = useState<MemberItem[]>([]);
   const [error, setError] = useState('');
   const [email, setEmail] = useState('');
@@ -16,6 +19,11 @@ export default function OrgMembersPage({ onMembersChanged }: OrgMembersPageProps
   const [password, setPassword] = useState('');
   const [role, setRole] = useState('operator');
   const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [adding, setAdding] = useState(false);
+  const [roleFilter, setRoleFilter] = useState('');
+  const [selectedId, setSelectedId] = useState('');
+  const [confirmId, setConfirmId] = useState('');
 
   const load = async () => {
     try {
@@ -23,6 +31,8 @@ export default function OrgMembersPage({ onMembersChanged }: OrgMembersPageProps
       setMembers(await api.listMembers());
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载成员列表失败');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -39,6 +49,7 @@ export default function OrgMembersPage({ onMembersChanged }: OrgMembersPageProps
       setEmail('');
       setFullName('');
       setPassword('');
+      setAdding(false);
       await load();
       onMembersChanged();
     } catch (err) {
@@ -50,6 +61,7 @@ export default function OrgMembersPage({ onMembersChanged }: OrgMembersPageProps
 
   const toggleStatus = async (item: MemberItem) => {
     setError('');
+    setConfirmId('');
     try {
       await api.updateMemberStatus(item.membership_id, !item.is_active);
       await load();
@@ -59,110 +71,168 @@ export default function OrgMembersPage({ onMembersChanged }: OrgMembersPageProps
     }
   };
 
+  const active = members.filter((m) => m.is_active);
+  const inactive = members.filter((m) => !m.is_active);
+  const free = Math.max(0, maxSeats - active.length);
+  const seatsFull = !loading && free === 0;
+  const shownFree = Math.min(free, 24);
+  const selected = members.find((m) => m.membership_id === selectedId) || active[0] || inactive[0];
+  const roles = Array.from(new Set(active.map((m) => m.role)));
+
+  const openAdd = () => {
+    setError('');
+    setAdding(true);
+  };
+  const pick = (id: string) => {
+    setSelectedId(id);
+    setConfirmId('');
+  };
+
   return (
     <>
-      <section className="card">
-        <div className="section-head" style={{ marginBottom: 16 }}>
-          <div>
-            <h2>企业席位与成员管理（B 线）</h2>
-            <p className="muted" style={{ margin: '4px 0 0' }}>
-              停用离职员工后，其已有登录凭证会立即失效，历史操作保留在审计日志中。
-            </p>
-          </div>
-          <span className="badge good">已实现 · PostgreSQL 持久化</span>
+      {error && !adding && (
+        <div className="alert error" role="alert">
+          {error}
         </div>
+      )}
 
-        {error && (
-          <div className="alert error" style={{ marginBottom: 14 }}>
-            {error}
-          </div>
-        )}
-
-        <table className="table">
-          <thead>
-            <tr>
-              <th>姓名</th>
-              <th>邮箱</th>
-              <th>角色</th>
-              <th>状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {members.map((m) => (
-              <tr key={m.membership_id}>
-                <td>{m.full_name}</td>
-                <td>{m.email}</td>
-                <td>{roleLabels[m.role] || m.role}</td>
-                <td>
-                  <span className={`badge ${m.is_active ? 'good' : 'warn'}`}>
-                    {m.is_active ? '在职可用' : '已停用'}
-                  </span>
-                </td>
-                <td>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => toggleStatus(m)}
-                  >
-                    {m.is_active ? '离职停用' : '重新启用'}
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
-
-      <section className="card">
-        <h3 style={{ marginTop: 0 }}>新增企业子账号</h3>
-        <form onSubmit={handleAdd} className="grid-2">
-          <div className="field">
-            <label>姓名</label>
-            <input
-              required
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              placeholder="例如：张合规"
-            />
-          </div>
-          <div className="field">
-            <label>企业邮箱</label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="compliance@clinic.com"
-            />
-          </div>
-          <div className="field">
-            <label>初始密码（至少 8 位）</label>
-            <input
-              type="password"
-              required
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label>角色</label>
-            <select value={role} onChange={(e) => setRole(e.target.value)}>
-              <option value="operator">GEO 运营</option>
-              <option value="compliance_reviewer">医务/法务合规员</option>
-              <option value="viewer">高管只读</option>
-              <option value="org_admin">集团管理员</option>
-            </select>
-          </div>
-          <div style={{ gridColumn: '1 / -1' }}>
-            <button type="submit" className="btn primary" disabled={saving}>
-              <UserPlus size={15} />
-              {saving ? '创建中...' : '开通企业席位'}
+      <div className="adm-room">
+        <section className="card">
+          <div className="adm-toolbar">
+            <div>
+              <h3>席位图</h3>
+              <p className="muted">{loading ? '正在读取成员...' : `${active.length} 个在用，${free} 个空闲`}</p>
+            </div>
+            <button type="button" className="btn primary" disabled={seatsFull} onClick={openAdd}>
+              <UserPlus size={16} />
+              添加成员
             </button>
           </div>
-        </form>
-      </section>
+
+          <div className="adm-chips" aria-label="按角色高亮">
+            {['', ...roles].map((r) => (
+              <button key={r || 'all'} type="button" aria-pressed={roleFilter === r} onClick={() => setRoleFilter(r)}>
+                {r ? `${roleLabels[r] || r} ${active.filter((m) => m.role === r).length}` : '全部角色'}
+              </button>
+            ))}
+          </div>
+
+          {!loading && (
+            <ul className="adm-seatmap">
+              {active.map((m) => (
+                <li key={m.membership_id}>
+                  <button
+                    type="button"
+                    className={`seat ${m.role} ${roleFilter && roleFilter !== m.role ? 'dim' : ''}`}
+                    aria-pressed={selected?.membership_id === m.membership_id}
+                    onClick={() => pick(m.membership_id)}
+                  >
+                    <span aria-hidden>{m.full_name.slice(0, 1)}</span>
+                    <small>{m.full_name}</small>
+                  </button>
+                </li>
+              ))}
+              {Array.from({ length: shownFree }, (_, i) => (
+                <li key={`free-${i}`}>
+                  <button type="button" className="seat free" onClick={openAdd} aria-label="空闲席位，添加成员">
+                    <span aria-hidden>
+                      <Plus size={18} />
+                    </span>
+                    <small>空闲</small>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {free > shownFree && <p className="muted">另有 {free - shownFree} 个空闲席位</p>}
+          {seatsFull && <p className="muted">席位已用完。停用一个账号后才能添加新成员。</p>}
+
+          {inactive.length > 0 && (
+            <div className="adm-off">
+              <b>已停用</b>
+              {inactive.map((m) => (
+                <button
+                  key={m.membership_id}
+                  type="button"
+                  aria-pressed={selected?.membership_id === m.membership_id}
+                  onClick={() => pick(m.membership_id)}
+                >
+                  {m.full_name}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {selected && (
+          <aside className="card adm-badge" aria-live="polite">
+            <span className={`adm-avatar ${selected.role}`} aria-hidden>
+              {selected.full_name.slice(0, 1)}
+            </span>
+            <h3>{selected.full_name}</h3>
+            <p>{selected.email}</p>
+            <dl>
+              <dt>角色</dt>
+              <dd>{roleLabels[selected.role] || selected.role}</dd>
+              <dt>状态</dt>
+              <dd>{selected.is_active ? '可用' : '已停用'}</dd>
+            </dl>
+            {selected.user_id === currentUserId ? (
+              <p className="muted">这是你当前登录的账号</p>
+            ) : confirmId === selected.membership_id ? (
+              <div className="adm-confirm">
+                <span>停用后立即无法登录</span>
+                <button type="button" className="btn danger" onClick={() => toggleStatus(selected)}>
+                  确认停用
+                </button>
+                <button type="button" className="btn" onClick={() => setConfirmId('')}>
+                  取消
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => (selected.is_active ? setConfirmId(selected.membership_id) : toggleStatus(selected))}
+              >
+                {selected.is_active ? '停用账号' : '重新启用'}
+              </button>
+            )}
+          </aside>
+        )}
+      </div>
+
+      {adding && (
+        <SideDrawer title="添加成员" subtitle="停用的账号历史操作仍保留在审计日志中" onClose={() => setAdding(false)}>
+          {error && <div className="alert error">{error}</div>}
+          <form onSubmit={handleAdd} className="adm-form">
+            <div className="field">
+              <label htmlFor="adm-name">姓名</label>
+              <input id="adm-name" required value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="例如：张合规" />
+            </div>
+            <div className="field">
+              <label htmlFor="adm-email">企业邮箱</label>
+              <input id="adm-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="compliance@clinic.com" />
+            </div>
+            <div className="field">
+              <label htmlFor="adm-pass">初始密码（至少 8 位）</label>
+              <input id="adm-pass" type="password" autoComplete="new-password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
+            </div>
+            <div className="field">
+              <label htmlFor="adm-role">角色</label>
+              <select id="adm-role" value={role} onChange={(e) => setRole(e.target.value)}>
+                <option value="operator">GEO 运营</option>
+                <option value="compliance_reviewer">医务/法务合规员</option>
+                <option value="viewer">高管只读</option>
+                <option value="org_admin">集团管理员</option>
+              </select>
+            </div>
+            <button type="submit" className="btn primary" disabled={saving}>
+              {saving ? '创建中...' : '开通账号'}
+            </button>
+          </form>
+        </SideDrawer>
+      )}
     </>
   );
 }

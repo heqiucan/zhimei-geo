@@ -1,0 +1,62 @@
+/* 内容审校与发布. Scoped to .cp-root.rv so the creation studio is not affected. */
+.cp-root.rv {
+  --soft: #c3badf;
+  font-family: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  font-size: 15px;
+
+  .cp-page-head h2 { font-size: 28px; }
+  .cp-page-head p, .cp-dim, .cp-hint { color: var(--soft); font-size: 14px; }
+  .cp-btn { height: 38px; font-size: 14px; }
+  .cp-tabs button { font-size: 15px; }
+  .cp-seg button, .cp-search input, .cp-callout { font-size: 14px; }
+  .cp-tag, .cp-status, .cp-count { font-size: 13px; }
+  .cp-table { font-size: 15px; }
+  .cp-table th { font-size: 13px; }
+  .cp-statusbar { font-size: 14px; }
+  .cp-editor-backdrop, .cp-editor-input { font-size: 16px; }
+  .cp-inspector, .cp-snap p, .cp-timeline span { font-size: 14px; }
+  .channel-card-grid .muted, .card .muted { font-size: 14px; color: var(--soft); }
+
+  /* next draft to handle */
+  .rv-next { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; padding: 20px 26px; border-radius: 18px; border: 1px solid var(--border); background: linear-gradient(100deg, var(--good-soft), transparent 55%), var(--surface); }
+  .rv-next.blocked { background: linear-gradient(100deg, var(--danger-soft), transparent 55%), var(--surface); }
+  .rv-ring { display: grid; place-items: center; flex-shrink: 0; width: 78px; height: 78px; border-radius: 50%; background: conic-gradient(var(--good) calc(var(--p) * 1%), var(--border) 0); }
+  .rv-next.blocked .rv-ring { background: conic-gradient(var(--danger) calc(var(--p) * 1%), var(--border) 0); }
+  .rv-ring::before { content: ''; grid-area: 1 / 1; width: 62px; height: 62px; border-radius: 50%; background: var(--surface); }
+  .rv-ring strong { grid-area: 1 / 1; z-index: 1; font-size: 22px; }
+  .rv-next-text { flex: 1 1 260px; min-width: 0; }
+  .rv-next-text span, .rv-next-text p { color: var(--soft); font-size: 14px; }
+  .rv-next-text h3 { margin: 2px 0; font-size: 19px; }
+  .rv-next-text p { margin: 0; }
+
+  /* board */
+  .rv-board { display: grid; grid-template-columns: repeat(4, minmax(210px, 1fr)); gap: 14px; padding: 16px; overflow-x: auto; }
+  .rv-lane { --tone: #94a3b8; display: flex; flex-direction: column; gap: 10px; min-height: 260px; padding: 12px; border-radius: 14px; background: var(--accent-soft); background: color-mix(in srgb, var(--tone) 9%, transparent); }
+  .rv-lane.in_review { --tone: #d97706; }
+  .rv-lane.approved { --tone: #059669; }
+  .rv-lane.published { --tone: #2563eb; }
+  .rv-lane header { padding: 0 4px 8px; border-bottom: 3px solid var(--tone); }
+  .rv-lane h4 { display: flex; justify-content: space-between; margin: 0; font-size: 15px; }
+  .rv-lane small { font-size: 13px; color: var(--soft); }
+  .rv-none { padding: 24px 8px; text-align: center; font-size: 14px; color: var(--soft); }
+  .rv-card { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); text-align: left; cursor: pointer; transition: transform .18s, box-shadow .18s, border-color .18s; }
+  .rv-card:hover { transform: translateY(-2px); border-color: var(--tone); box-shadow: 0 12px 24px -18px rgba(30, 15, 70, .6); }
+  .rv-card strong { font-size: 15px; line-height: 1.5; }
+  .rv-card > span { font-size: 13px; color: var(--soft); }
+  .rv-card > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .rv-card b { padding: 1px 9px; border-radius: 6px; font-size: 13px; }
+  .rv-card b.ok { background: var(--good-soft); color: var(--good); }
+  .rv-card b.bad { background: var(--danger-soft); color: var(--danger); }
+  .rv-card em { font-style: normal; font-size: 13px; color: var(--soft); }
+  /* sign-off seal */
+  .rv-card > i { align-self: flex-end; display: grid; place-items: center; width: 46px; height: 46px; margin-top: -4px; border: 2px solid var(--tone); border-radius: 50%; box-shadow: inset 0 0 0 3px var(--surface), inset 0 0 0 4px var(--tone); color: var(--tone); font-family: 'STKaiti', 'KaiTi', serif; font-size: 15px; font-style: normal; font-weight: 700; transform: rotate(-12deg); }
+}
+[data-theme='light'] .cp-root.rv { --soft: #483f63; }
+@media (prefers-reduced-motion: reduce) { .cp-root.rv .rv-card { transition: none; } }
+/* keep the compliance check beside the editor on common laptop widths */
+@media (min-width: 1100px) and (max-width: 1360px) {
+  .cp-root.rv.is-workspace { height: calc(100dvh - 102px); min-height: 640px; }
+  .cp-root.rv .cp-desk { grid-template-columns: minmax(0, 1fr) 330px; }
+  .cp-root.rv .cp-desk > .cp-panel { overflow: hidden; }
+  .cp-root.rv .cp-scroll { overflow-y: auto; }
+}
