@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from backend.app.core.database import get_db
 from backend.app.core.security import CurrentUser, get_current_user, require_roles
 from backend.app.modules.geo_monitor import (
+    citation_gap_service,
     evidence_service,
     job_queue,
     overview_service,
@@ -20,6 +21,9 @@ from backend.app.modules.geo_monitor.schemas import (
     AnalysisRunSummary,
     BatchItem,
     BatchRetryResponse,
+    CitationGapAnalyzeRequest,
+    CitationGapCandidateItem,
+    CitationGapItem,
     DisambiguationRulesPayload,
     DisambiguationRulesResponse,
     EstimateCostRequest,
@@ -788,3 +792,50 @@ def get_probe_queue_status(
     db: Session = Depends(get_db),
 ) -> QueueStatusResponse:
     return job_queue.get_project_queue_status(db, current, project_id, limit=limit)
+
+
+# ---------------------------------------------------------------------------
+# Cited External Content & Evidence Gap Analysis (Batch 3 - Module 2)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/citation-gaps/candidates", response_model=list[CitationGapCandidateItem])
+def list_citation_gap_candidates(
+    project_id: str,
+    days: int = Query(default=30, ge=1, le=365),
+    limit: int = Query(default=30, ge=1, le=100),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[CitationGapCandidateItem]:
+    return citation_gap_service.list_cited_external_candidates(
+        db, current, project_id, days=days, limit=limit
+    )
+
+
+@router.post("/citation-gaps/analyze", response_model=CitationGapItem, status_code=status.HTTP_201_CREATED)
+def analyze_citation_gap(
+    project_id: str,
+    payload: CitationGapAnalyzeRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator", "compliance_reviewer")),
+    db: Session = Depends(get_db),
+) -> CitationGapItem:
+    return citation_gap_service.analyze_cited_url_gap(db, current, project_id, payload)
+
+
+@router.get("/citation-gaps", response_model=list[CitationGapItem])
+def list_citation_gaps(
+    project_id: str,
+    question_id: str | None = Query(default=None),
+    recommended_action: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=100),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[CitationGapItem]:
+    return citation_gap_service.list_citation_gap_analyses(
+        db,
+        current,
+        project_id,
+        question_id=question_id,
+        recommended_action=recommended_action,
+        limit=limit,
+    )

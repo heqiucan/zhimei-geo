@@ -999,3 +999,52 @@ class QueueStatusResponse(BaseModel):
     inflight_by_platform: dict[str, int] = Field(default_factory=dict)
     recent_jobs: list[ProbeJobItem] = Field(default_factory=list)
     honest_boundary_note: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Cited External Content & Approved-Fact Gap Analysis (Batch 3 - Module 2)
+# ---------------------------------------------------------------------------
+
+
+class CitationGapCandidateItem(BaseModel):
+    target_url: str
+    domain: str
+    channel_label: str
+    cited_count: int = 0
+    provider_native_count: int = 0
+    inline_text_count: int = 0
+    cited_platforms: list[str] = Field(default_factory=list)
+    question_ids: list[str] = Field(default_factory=list)
+    sample_questions: list[str] = Field(default_factory=list)
+    latest_analysis_id: str | None = None
+    latest_recommended_action: str | None = None
+
+
+class CitationGapAnalyzeRequest(BaseModel):
+    target_url: str = Field(min_length=8, max_length=500)
+    question_id: str | None = Field(default=None, max_length=36)
+
+
+class CitationGapItem(BaseModel):
+    id: str
+    project_id: str
+    question_id: str | None = None
+    target_url: str
+    domain: str = ""
+    channel_label: str = "其他外部网站"
+    cited_count: int = 0
+    cited_platforms: list[str] = Field(default_factory=list)
+    fetch_status: str
+    http_status: int | None = None
+    fetch_detail: str = ""
+    page_title: str = ""
+    headings: list[str] = Field(default_factory=list)
+    text_excerpt: str = ""
+    structure_signals: list[str] = Field(default_factory=list)
+    detected_evidence_types: list[dict] = Field(default_factory=list)
+    supported_by_approved_facts: list[dict] = Field(default_factory=list)
+    missing_in_approved_facts: list[dict] = Field(default_factory=list)
+    recommended_action: str
+    action_items: list[str] = Field(default_factory=list)
+    research_disclaimer: str = ""
+    created_at: str

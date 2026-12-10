@@ -591,3 +591,45 @@ class GeoProbeJob(Base):
         DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# Cited External Content & Evidence Gap Analysis (Batch 3 - Module 2)
+# ---------------------------------------------------------------------------
+
+
+class GeoCitationGapAnalysis(Base):
+    __tablename__ = "geo_citation_gap_analyses"
+    __table_args__ = (
+        Index("ix_geo_citation_gap_org_proj_created", "org_id", "project_id", "created_at"),
+        Index("ix_geo_citation_gap_url", "org_id", "project_id", "target_url"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("gap"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False)
+    question_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("geo_questions.id"), nullable=True
+    )
+    target_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    domain: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    channel_label: Mapped[str] = mapped_column(String(64), nullable=False, default="其他外部网站")
+    cited_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cited_platforms: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    # ok | blocked_ssrf | login_wall | anti_bot | empty_shell | http_error | network_error
+    fetch_status: Mapped[str] = mapped_column(String(32), nullable=False, default="network_error")
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fetch_detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    page_title: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    headings: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    text_excerpt: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    structure_signals: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    detected_evidence_types: Mapped[list[dict]] = mapped_column(JSONType, nullable=False, default=list)
+    supported_by_approved_facts: Mapped[list[dict]] = mapped_column(JSONType, nullable=False, default=list)
+    missing_in_approved_facts: Mapped[list[dict]] = mapped_column(JSONType, nullable=False, default=list)
+    # update_or_create_page | add_approved_fact_first | manual_review_fetch_blocked | monitor_only
+    recommended_action: Mapped[str] = mapped_column(String(48), nullable=False, default="monitor_only")
+    action_items: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    research_disclaimer: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
