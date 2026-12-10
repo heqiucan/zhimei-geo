@@ -5,18 +5,16 @@ verification to B-line's tiered model gateway so all tokens are accounted in sys
 """
 from __future__ import annotations
 
-from datetime import timezone
+from datetime import datetime
 import json
 import re
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import get_settings
-from backend.app.core.database import utc_now
-from backend.app.core.models import KnowledgeSource, KnowledgeSourceVersion
 from backend.app.infra.model_gateway.gateway import ModelGatewayError, call_tiered_model
 from backend.app.infra.probes.parser import FactReviewerFn
+from backend.app.modules.knowledge.fact_queries import query_active_approved_versions
 
 _JSON_BLOCK_RE = re.compile(r"\{[\s\S]*\}")
 
@@ -29,58 +27,23 @@ FACT_REVIEW_SYSTEM_PROMPT = (
 )
 
 
-def _is_unexpired(expires_at) -> bool:
-    if expires_at is None:
-        return True
-    aware = expires_at.replace(tzinfo=timezone.utc) if expires_at.tzinfo is None else expires_at.astimezone(timezone.utc)
-    return aware >= utc_now()
-
-
-def load_approved_project_facts(db: Session, *, org_id: str, project_id: str) -> list[dict]:
-    """Load latest approved & unexpired authoritative facts for a project."""
-    sources = list(
-        db.scalars(
-            select(KnowledgeSource)
-            .where(
-                KnowledgeSource.org_id == org_id,
-                KnowledgeSource.project_id == project_id,
-                KnowledgeSource.is_archived.is_(False),
-            )
-            .order_by(KnowledgeSource.created_at.desc())
-        ).all()
+def load_approved_project_facts(
+    db: Session,
+    *,
+    org_id: str,
+    project_id: str,
+    as_of: datetime | None = None,
+) -> list[dict]:
+    """Load latest approved & unexpired authoritative facts for a project (optionally as of a timestamp)."""
+    pairs = query_active_approved_versions(
+        db,
+        org_id=org_id,
+        project_id=project_id,
+        as_of=as_of,
+        include_expired=False,
     )
-    if not sources:
-        return []
-
-    source_ids = [s.id for s in sources]
-    all_versions = list(
-        db.scalars(
-            select(KnowledgeSourceVersion)
-            .where(
-                KnowledgeSourceVersion.org_id == org_id,
-                KnowledgeSourceVersion.source_id.in_(source_ids),
-            )
-            .order_by(KnowledgeSourceVersion.source_id, KnowledgeSourceVersion.version.desc())
-        ).all()
-    )
-
-    versions_by_source: dict[str, list[KnowledgeSourceVersion]] = {}
-    for ver in all_versions:
-        versions_by_source.setdefault(ver.source_id, []).append(ver)
-
-    latest_valid_by_source: dict[str, KnowledgeSourceVersion] = {}
-    for sid, vlist in versions_by_source.items():
-        if not vlist or vlist[0].status == "revoked":
-            continue
-        newest_approved = next((v for v in vlist if v.status == "approved"), None)
-        if newest_approved is not None and _is_unexpired(newest_approved.expires_at):
-            latest_valid_by_source[sid] = newest_approved
-
     facts: list[dict] = []
-    for src in sources:
-        ver = latest_valid_by_source.get(src.id)
-        if ver is None:
-            continue
+    for src, ver in pairs:
         facts.append(
             {
                 "source_id": src.id,

@@ -17,6 +17,17 @@ from urllib.parse import urlparse
 from backend.app.core.models import GeoProject
 
 URL_PATTERN = re.compile(r"https?://[^\s\)\]>\"'，。；、]+")
+CURRENT_ANALYSIS_VERSION = "rules_v2"
+LEGACY_ANALYSIS_VERSION = "legacy_v1"
+
+_CN_MAJOR_CITIES = (
+    "北京", "上海", "广州", "深圳", "杭州", "南京", "苏州", "成都", "重庆", "武汉",
+    "西安", "长沙", "郑州", "天津", "青岛", "宁波", "厦门", "福州", "济南", "合肥",
+    "大连", "沈阳", "昆明", "哈尔滨", "佛山", "东莞", "无锡", "常州", "珠海", "三亚",
+    "海口", "石家庄", "太原", "南昌", "贵阳", "南宁", "长春", "兰州", "乌鲁木齐",
+    "温州", "泉州", "烟台", "徐州", "南通", "嘉兴", "绍兴", "金华", "台州",
+)
+_CLAUSE_SPLIT_RE = re.compile(r"(?:[。！？；;\n]+|但是|不过|然而|相反|(?<![不非])但)")
 
 DOMAIN_CHANNELS: list[tuple[str, str]] = [
     ("zhihu.com", "知乎问答"),
@@ -48,6 +59,8 @@ MISSTATEMENT_CUES = [
     "黑诊所",
     "非法行医",
     "无证行医",
+    "无证经营",
+    "资质造假",
     "吊销执业",
     "假仪器",
     "山寨仪器",
@@ -55,6 +68,46 @@ MISSTATEMENT_CUES = [
     "未查到广审",
     "无广审号",
 ]
+
+# Negation prefixes immediately preceding a P0 cue that indicate clarification rather than accusation
+_CUE_NEGATION_PREFIXES = (
+    "并非",
+    "不是",
+    "不属于",
+    "区别于",
+    "不同于",
+    "绝非",
+    "不构成",
+    "不存在",
+    "并无",
+    "绝无",
+    "否认",
+)
+
+
+def _find_unnegated_cues(text: str, cues: list[str]) -> list[str]:
+    """Return cues that appear in `text` without an immediate Chinese negation prefix."""
+    if not text:
+        return []
+    hits: list[str] = []
+    for cue in cues:
+        cursor = 0
+        found_positive = False
+        while True:
+            idx = text.find(cue, cursor)
+            if idx == -1:
+                break
+            prefix = text[max(0, idx - 6) : idx].rstrip("：:、，, \t")
+            negated = any(prefix.endswith(neg) for neg in _CUE_NEGATION_PREFIXES) or (
+                not cue.startswith("非") and prefix.endswith("非")
+            )
+            if not negated:
+                found_positive = True
+                break
+            cursor = idx + len(cue)
+        if found_positive:
+            hits.append(cue)
+    return hits
 
 # Negative disqualification cues that prevent treating a mention as a positive recommendation rank
 NEGATIVE_RANK_CUES = (
@@ -212,23 +265,247 @@ def _dedup_terms(terms: list[str]) -> list[str]:
     return sorted(cleaned, key=len, reverse=True)
 
 
+def _split_clauses_with_spans(text: str) -> list[tuple[int, int, str]]:
+    """Split Chinese text into clauses respecting sentence delimiters and contrast markers."""
+    if not text:
+        return []
+    spans: list[tuple[int, int, str]] = []
+    start = 0
+    for m in _CLAUSE_SPLIT_RE.finditer(text):
+        end = m.start()
+        if end > start:
+            spans.append((start, end, text[start:end]))
+        start = m.end()
+    if start < len(text):
+        spans.append((start, len(text), text[start:]))
+    return spans
+
+
+def _enclosing_clause(clauses: list[tuple[int, int, str]], pos: int) -> tuple[int, int, str]:
+    for c_start, c_end, c_text in clauses:
+        if c_start <= pos < c_end:
+            return c_start, c_end, c_text
+    return 0, 0, ""
+
+
+def _extract_cities(text: str) -> list[str]:
+    return [c for c in _CN_MAJOR_CITIES if c in text]
+
+
+def _normalize_city(raw: str | None) -> str:
+    cleaned = (raw or "").strip()
+    if cleaned.endswith("市") and len(cleaned) >= 3:
+        return cleaned[:-1]
+    return cleaned
+
+
+def evaluate_brand_mentions(project: GeoProject, text: str) -> dict:
+    """Clause-level brand recognition & homonym disambiguation with traceable evidence."""
+    if not text:
+        return {
+            "mention_status": "not_mentioned",
+            "mentioned": False,
+            "mention_evidence": [],
+            "matched_clauses": [],
+            "matched_positions": [],
+        }
+
+    rules = getattr(project, "disambiguation_rules", None) or {}
+    if not isinstance(rules, dict):
+        rules = {}
+
+    excluded_entities = _dedup_terms(
+        [str(x) for x in (rules.get("excluded_entities") or []) if isinstance(x, str) and x.strip()]
+    )
+    require_city_for_ambiguous = bool(rules.get("require_city_match_for_ambiguous", False))
+    city_scoped_map: dict[str, set[str]] = {}
+    for entry in rules.get("city_scoped_aliases") or []:
+        if isinstance(entry, dict) and entry.get("alias"):
+            alias_str = str(entry["alias"]).strip()
+            cities = {_normalize_city(str(c)) for c in (entry.get("cities") or []) if str(c).strip()}
+            if alias_str and cities:
+                city_scoped_map[alias_str] = cities
+
+    project_city = _normalize_city(getattr(project, "city", ""))
+    clinic_name = (getattr(project, "clinic_name", "") or "").strip()
+    brand_terms = _dedup_terms(
+        [
+            project.brand_name,
+            clinic_name,
+            *(project.brand_aliases or []),
+            *(project.doctor_names or []),
+        ]
+    )
+
+    clauses = _split_clauses_with_spans(text)
+    all_text_cities = set(_extract_cities(text))
+
+    # Pre-locate excluded entity spans so a homonym like "杭州星悦" only excludes that exact span
+    excluded_spans: list[tuple[int, int, str]] = []
+    for ex in excluded_entities:
+        cursor = 0
+        while True:
+            idx = text.find(ex, cursor)
+            if idx == -1:
+                break
+            excluded_spans.append((idx, idx + len(ex), ex))
+            cursor = idx + len(ex)
+
+    # Locate candidate brand term occurrences (longest-first, non-overlapping spans)
+    occupied: list[tuple[int, int]] = []
+    raw_hits: list[tuple[int, int, str]] = []
+    for term in brand_terms:
+        cursor = 0
+        while True:
+            idx = text.find(term, cursor)
+            if idx == -1:
+                break
+            end = idx + len(term)
+            if not any(not (end <= s or idx >= e) for s, e in occupied):
+                occupied.append((idx, end))
+                raw_hits.append((idx, end, term))
+            cursor = end
+    raw_hits.sort(key=lambda item: item[0])
+
+    evidence: list[dict] = []
+    matched_clauses: list[str] = []
+    matched_positions: list[int] = []
+
+    for start, end, term in raw_hits:
+        _cs, _ce, clause = _enclosing_clause(clauses, start)
+        clause_excerpt = clause.strip()[:160]
+
+        # 1. Explicit excluded homonym overlap (only excludes this occurrence, not the whole text)
+        hit_excluded = next(
+            (ex_label for ex_s, ex_e, ex_label in excluded_spans if not (end <= ex_s or start >= ex_e)),
+            None,
+        )
+        if hit_excluded is not None:
+            evidence.append(
+                {
+                    "term": term,
+                    "start": start,
+                    "end": end,
+                    "clause": clause_excerpt,
+                    "status": "excluded",
+                    "reason": f"命中已配置的同名异体排除实体「{hit_excluded}」",
+                }
+            )
+            continue
+
+        # 2. City-scoped alias / cross-city homonym check (clause-local!)
+        clause_cities = set(_extract_cities(clause))
+        allowed_cities = city_scoped_map.get(term)
+        is_full_clinic_with_city = bool(
+            clinic_name and term == clinic_name and project_city and project_city in clinic_name
+        )
+
+        if allowed_cities:
+            other_cities = sorted(c for c in clause_cities if c not in allowed_cities)
+            if other_cities:
+                evidence.append(
+                    {
+                        "term": term,
+                        "start": start,
+                        "end": end,
+                        "clause": clause_excerpt,
+                        "status": "excluded",
+                        "reason": f"分句指向异城（{'、'.join(other_cities)}），与别名「{term}」限定城市不符",
+                    }
+                )
+                continue
+            if not (clause_cities & allowed_cities) and not (all_text_cities & allowed_cities):
+                evidence.append(
+                    {
+                        "term": term,
+                        "start": start,
+                        "end": end,
+                        "clause": clause_excerpt,
+                        "status": "ambiguous",
+                        "reason": f"别名「{term}」限定城市（{'/'.join(sorted(allowed_cities))}），但上下文未出现限定城市，待人工确认",
+                    }
+                )
+                continue
+
+        if project_city and not is_full_clinic_with_city:
+            other_cities = sorted(c for c in clause_cities if c != project_city)
+            if other_cities and project_city not in clause_cities:
+                evidence.append(
+                    {
+                        "term": term,
+                        "start": start,
+                        "end": end,
+                        "clause": clause_excerpt,
+                        "status": "ambiguous",
+                        "reason": f"所在分句出现异城（{'、'.join(other_cities)}）且未标明本院城市「{project_city}」，疑似同名异地机构，待人工确认",
+                    }
+                )
+                continue
+            if (
+                require_city_for_ambiguous
+                and term != clinic_name
+                and project_city not in term
+                and project_city not in clause_cities
+                and project_city not in all_text_cities
+            ):
+                evidence.append(
+                    {
+                        "term": term,
+                        "start": start,
+                        "end": end,
+                        "clause": clause_excerpt,
+                        "status": "ambiguous",
+                        "reason": f"仅命中简称「{term}」且全文缺少城市「{project_city}」限定，待人工确认",
+                    }
+                )
+                continue
+
+        # 3. Confirmed brand mention
+        evidence.append(
+            {
+                "term": term,
+                "start": start,
+                "end": end,
+                "clause": clause_excerpt,
+                "status": "matched",
+                "reason": f"确认命中本院标识「{term}」",
+            }
+        )
+        matched_positions.append(start)
+        if clause and clause not in matched_clauses:
+            matched_clauses.append(clause)
+
+    if matched_positions:
+        mention_status = "matched"
+        mentioned = True
+    elif any(ev["status"] == "ambiguous" for ev in evidence):
+        mention_status = "ambiguous"
+        mentioned = False
+    elif any(ev["status"] == "excluded" for ev in evidence):
+        mention_status = "excluded"
+        mentioned = False
+    else:
+        mention_status = "not_mentioned"
+        mentioned = False
+
+    return {
+        "mention_status": mention_status,
+        "mentioned": mentioned,
+        "mention_evidence": evidence,
+        "matched_clauses": matched_clauses,
+        "matched_positions": matched_positions,
+    }
+
+
 def _is_negative_context(text: str, pos: int, term_len: int) -> bool:
     """Return True if the mention sits inside a strong negative/disqualification clause."""
-    # Bound window to the enclosing clause (split by sentence punctuation)
-    left_bound = max(0, pos - 32)
-    right_bound = min(len(text), pos + term_len + 42)
-    left_slice = text[left_bound:pos]
-    right_slice = text[pos + term_len : right_bound]
-
-    for sep in ("。", "！", "？", "\n", "；"):
-        idx = left_slice.rfind(sep)
-        if idx != -1:
-            left_slice = left_slice[idx + 1 :]
-        ridx = right_slice.find(sep)
-        if ridx != -1:
-            right_slice = right_slice[:ridx]
-
-    clause = f"{left_slice}{text[pos : pos + term_len]}{right_slice}"
+    # Bound window to the enclosing clause (respecting sentence punctuation AND contrast conjunctions)
+    clauses = _split_clauses_with_spans(text)
+    _cs, _ce, clause = _enclosing_clause(clauses, pos)
+    if not clause:
+        left_bound = max(0, pos - 32)
+        right_bound = min(len(text), pos + term_len + 42)
+        clause = text[left_bound:right_bound]
     return any(cue in clause for cue in NEGATIVE_RANK_CUES)
 
 
@@ -548,32 +825,49 @@ def analyze_answer(
     llm_reviewer: FactReviewerFn | None = None,
 ) -> dict:
     text = answer_text or ""
-    brand_terms = [
-        project.brand_name,
-        project.clinic_name,
-        *(project.brand_aliases or []),
-        *(project.doctor_names or []),
-    ]
-    mentioned = any(term and term in text for term in brand_terms)
+    disamb = evaluate_brand_mentions(project, text)
+    mention_status: str = disamb["mention_status"]
+    mentioned: bool = disamb["mentioned"]
+    mention_evidence: list[dict] = disamb["mention_evidence"]
+    matched_clauses: list[str] = disamb["matched_clauses"]
+
+    matched_terms = list(
+        dict.fromkeys(ev["term"] for ev in mention_evidence if ev.get("status") == "matched" and ev.get("term"))
+    )
     competitors_found = [c for c in (project.competitors or []) if c and c in text]
 
+    # Only extract brand rank from confirmed matched brand terms (never from excluded/ambiguous homonyms)
     brand_rank, competitor_ranks = extract_entity_ranks(
         text=text,
-        brand_terms=brand_terms,
+        brand_terms=matched_terms if mentioned else [],
         competitors=list(project.competitors or []),
     )
 
-    raw_urls = list(dict.fromkeys([*(explicit_citations or []), *URL_PATTERN.findall(text)]))
-    citations = [classify_domain(u.strip(), project.official_domains or []) for u in raw_urls if u.strip()]
+    # Separate native provider search citations vs inline URLs self-written in model text (P0-10)
+    explicit_clean = [u.strip() for u in (explicit_citations or []) if u and u.strip()]
+    explicit_set = set(explicit_clean)
+    inline_clean = [u.strip() for u in URL_PATTERN.findall(text) if u and u.strip()]
+    raw_urls = list(dict.fromkeys([*explicit_clean, *inline_clean]))
+    citations: list[dict] = []
+    for u in raw_urls:
+        item = classify_domain(u, project.official_domains or [])
+        item["source_type"] = "provider_native" if u in explicit_set else "inline_text"
+        citations.append(item)
+
     cited = len(citations) > 0
     official_cited = any(c["is_official"] for c in citations)
     third_party_cited = any(not c["is_official"] for c in citations)
+    provider_cited = any(c["source_type"] == "provider_native" for c in citations)
+    inline_url_cited = any(c["source_type"] == "inline_text" for c in citations)
 
-    hit_cues = [cue for cue in MISSTATEMENT_CUES if cue in text]
+    # Scope Layer-1 P0 hard cues to confirmed brand clauses (prevents competitor-negative bleed, P1-11)
+    # and skip clarified/negated phrases such as "并非生活美容会所"
+    brand_scoped_text = "\n".join(matched_clauses) if matched_clauses else ""
+    hit_cues = _find_unnegated_cues(brand_scoped_text, MISSTATEMENT_CUES)
     facts = _normalize_approved_facts(approved_facts, approved_fact_texts)
     fact_screen = _screen_against_approved_facts(
         project=project,
-        text=text,
+        text=brand_scoped_text or text,
         mentioned=mentioned,
         hit_cues=hit_cues,
         facts=facts,
@@ -640,6 +934,10 @@ def analyze_answer(
         risk_level = "p1"
         sentiment = "neutral"
         reason = f"疑似表述偏差（模型复核 P1）：{str((model_verdict or {}).get('reason') or '请核对已审核事实表述。').strip()}"
+    elif mention_status == "ambiguous":
+        risk_level = "p1"
+        reason = "同名待确认：回答出现疑似异城/简称同名提及，需人工确认是否属于本院。"
+        sentiment = "neutral"
     elif not mentioned:
         risk_level = "p1"
         reason = "覆盖缺口：当前回答未提及目标品牌或院区。"
@@ -664,10 +962,15 @@ def analyze_answer(
     }
 
     return {
+        "analysis_version": CURRENT_ANALYSIS_VERSION,
+        "mention_status": mention_status,
         "mentioned": mentioned,
+        "mention_evidence": mention_evidence,
         "cited": cited,
         "official_cited": official_cited,
         "third_party_cited": third_party_cited,
+        "provider_cited": provider_cited,
+        "inline_url_cited": inline_url_cited,
         "citations": citations,
         "brand_rank": brand_rank,
         "competitors_found": competitors_found,

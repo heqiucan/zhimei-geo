@@ -118,6 +118,7 @@ class GeoProject(Base):
     clinic_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     brand_name: Mapped[str] = mapped_column(String(80), nullable=False)
     brand_aliases: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    disambiguation_rules: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
     doctor_names: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
     official_domains: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
     competitors: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
@@ -328,6 +329,54 @@ class GeoObservation(Base):
     inaccurate_flag: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     inaccurate_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
     raw_payload: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class GeoObservationAnalysis(Base):
+    """Immutable versioned analysis derivations over raw GeoObservation answers (A-line).
+
+    Never mutates geo_observations.answer_text or legacy v1 fields; supports comparing
+    analysis versions (e.g. legacy_v1 vs rules_v2) and storing human disambiguation reviews.
+    """
+
+    __tablename__ = "geo_observation_analyses"
+    __table_args__ = (
+        Index("ix_geo_obs_analyses_proj_ver_run", "org_id", "project_id", "analysis_version", "reanalyze_run_id"),
+        Index("ix_geo_obs_analyses_obs_created", "observation_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("ana"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False, index=True)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False, index=True)
+    observation_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_observations.id"), nullable=False)
+    analysis_version: Mapped[str] = mapped_column(String(32), nullable=False, default="rules_v2")
+    reanalyze_run_id: Mapped[str] = mapped_column(String(48), nullable=False, default="")
+    mode: Mapped[str] = mapped_column(String(24), nullable=False, default="local_rules")
+    fact_snapshot_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="as_of_observation")
+    # matched | ambiguous | excluded | not_mentioned
+    mention_status: Mapped[str] = mapped_column(String(24), nullable=False, default="not_mentioned")
+    mentioned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    mention_evidence: Mapped[list[dict]] = mapped_column(JSONType, nullable=False, default=list)
+    brand_rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    competitors_found: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    competitor_ranks: Mapped[dict[str, int]] = mapped_column(JSONType, nullable=False, default=dict)
+    cited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    official_cited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    third_party_cited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    provider_cited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    inline_url_cited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    citations: Mapped[list[dict]] = mapped_column(JSONType, nullable=False, default=list)
+    matched_fact_ids: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    sentiment: Mapped[str] = mapped_column(String(24), nullable=False, default="neutral")
+    risk_level: Mapped[str] = mapped_column(String(16), nullable=False, default="none")
+    inaccurate_flag: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    inaccurate_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    fact_check: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    # none | pending_review | confirmed_match | confirmed_false_positive | confirmed_p0 | dismissed_p0
+    human_review_status: Mapped[str] = mapped_column(String(32), nullable=False, default="none")
+    human_review_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 

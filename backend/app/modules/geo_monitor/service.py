@@ -987,7 +987,16 @@ def import_manual_observation(
         risk_level=parsed["risk_level"],
         inaccurate_flag=parsed["inaccurate_flag"],
         inaccurate_reason=parsed["inaccurate_reason"],
-        raw_payload={"source": "manual_app_import", "fact_check": parsed.get("fact_check", {})},
+        raw_payload={
+            "source": "manual_app_import",
+            "analysis_version": parsed.get("analysis_version", "rules_v2"),
+            "mention_status": parsed.get("mention_status", "not_mentioned"),
+            "mention_evidence": parsed.get("mention_evidence", []),
+            "provider_cited": bool(parsed.get("provider_cited", False)),
+            "inline_url_cited": bool(parsed.get("inline_url_cited", False)),
+            "provider_citation_urls": [u.strip() for u in (payload.citation_urls or []) if u and u.strip()],
+            "fact_check": parsed.get("fact_check", {}),
+        },
     )
     db.add(obs)
     db.flush()

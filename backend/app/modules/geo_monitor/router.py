@@ -10,12 +10,16 @@ from backend.app.modules.geo_monitor import (
     evidence_service,
     overview_service,
     question_service,
+    reanalyze_service,
     schedule_dashboard,
     service,
 )
 from backend.app.modules.geo_monitor.schemas import (
+    AnalysisRunSummary,
     BatchItem,
     BatchRetryResponse,
+    DisambiguationRulesPayload,
+    DisambiguationRulesResponse,
     EstimateCostRequest,
     EstimateCostResponse,
     EvidenceMatrixResponse,
@@ -25,6 +29,8 @@ from backend.app.modules.geo_monitor.schemas import (
     IntakePreviewResponse,
     ManualObservationCreateRequest,
     MonitorOverviewResponse,
+    ObservationAnalysisItem,
+    ObservationAnalysisReviewRequest,
     ObservationItem,
     ObservationsPagedResponse,
     OnlineBatchCreateRequest,
@@ -40,6 +46,8 @@ from backend.app.modules.geo_monitor.schemas import (
     QuestionPagedResponse,
     QuestionRowItem,
     QuestionUpdateRequest,
+    ReanalyzeRequest,
+    ReanalyzeResponse,
     ScheduleCreateRequest,
     ScheduleDashboardResponse,
     ScheduleItem,
@@ -67,6 +75,8 @@ def monitor_overview(
     intent: str | None = Query(default=None),
     platform: str | None = Query(default=None),
     pool: str | None = Query(default=None),
+    analysis_version: str | None = Query(default=None),
+    reanalyze_run_id: str | None = Query(default=None),
     current: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MonitorOverviewResponse:
@@ -84,6 +94,8 @@ def monitor_overview(
         intent=intent,
         platform=platform,
         pool=pool,
+        analysis_version=analysis_version,
+        reanalyze_run_id=reanalyze_run_id,
     )
 
 
@@ -611,3 +623,78 @@ def retry_observation(
     db: Session = Depends(get_db),
 ) -> ObservationItem:
     return service.retry_failed_observation(db, current, project_id, observation_id)
+
+
+# ---------------------------------------------------------------------------
+# Brand Disambiguation Rules, Immutable Offline Reanalysis & Human Review
+# ---------------------------------------------------------------------------
+
+
+@router.get("/disambiguation-rules", response_model=DisambiguationRulesResponse)
+def get_disambiguation_rules(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DisambiguationRulesResponse:
+    return reanalyze_service.get_disambiguation_rules(db, current, project_id)
+
+
+@router.put("/disambiguation-rules", response_model=DisambiguationRulesResponse)
+def update_disambiguation_rules(
+    project_id: str,
+    payload: DisambiguationRulesPayload,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> DisambiguationRulesResponse:
+    return reanalyze_service.update_disambiguation_rules(db, current, project_id, payload)
+
+
+@router.post("/reanalyze", response_model=ReanalyzeResponse, status_code=status.HTTP_201_CREATED)
+def reanalyze_observations(
+    project_id: str,
+    payload: ReanalyzeRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator", "compliance_reviewer")),
+    db: Session = Depends(get_db),
+) -> ReanalyzeResponse:
+    return reanalyze_service.reanalyze_project_observations(db, current, project_id, payload)
+
+
+@router.get("/analyses/runs", response_model=list[AnalysisRunSummary])
+def list_analysis_runs(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[AnalysisRunSummary]:
+    return reanalyze_service.list_analysis_runs(db, current, project_id)
+
+
+@router.get("/analyses", response_model=list[ObservationAnalysisItem])
+def list_observation_analyses(
+    project_id: str,
+    run_id: str | None = Query(default=None),
+    mention_status: str | None = Query(default=None),
+    pending_only: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ObservationAnalysisItem]:
+    return reanalyze_service.list_observation_analyses(
+        db,
+        current,
+        project_id,
+        run_id=run_id,
+        mention_status=mention_status,
+        pending_only=pending_only,
+        limit=limit,
+    )
+
+
+@router.patch("/analyses/{analysis_id}/review", response_model=ObservationAnalysisItem)
+def review_observation_analysis(
+    project_id: str,
+    analysis_id: str,
+    payload: ObservationAnalysisReviewRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator", "compliance_reviewer")),
+    db: Session = Depends(get_db),
+) -> ObservationAnalysisItem:
+    return reanalyze_service.review_observation_analysis(db, current, project_id, analysis_id, payload)

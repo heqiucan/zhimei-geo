@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   ArrowRight,
   Award,
   BarChart3,
@@ -10,6 +12,7 @@ import {
   FileCheck2,
   Globe2,
   HelpCircle,
+  RefreshCw,
   ScanSearch,
   ShieldAlert,
   Sparkles,
@@ -25,7 +28,6 @@ import type {
   WorkflowStatusResponse,
 } from '../../../api/types';
 import type { GeoTab } from '../../../app/navigation';
-import { ScoreRing } from '../../../shared/geoCharts';
 import { setPendingEvidenceFilter } from '../monitor/evidenceNavState';
 import BrandVisibilityTrendCard, { type DateRangeDays } from './BrandVisibilityTrendCard';
 import CitationSourceDonutCard from './CitationSourceDonutCard';
@@ -38,6 +40,11 @@ interface ProjectOverviewPageProps {
   onNavigate: (tab: GeoTab) => void;
 }
 
+const ANALYSIS_VERSION_LABELS: Record<string, string> = {
+  legacy_v1: '原始采集口径 (v1)',
+  rules_v2: '消歧重算口径 (rules_v2)',
+};
+
 export default function ProjectOverviewPage({
   project,
   onNavigate,
@@ -47,11 +54,16 @@ export default function ProjectOverviewPage({
   const [report, setReport] = useState<ReportSummaryResponse | null>(null);
   const [workflow, setWorkflow] = useState<WorkflowStatusResponse | null>(null);
   const [overview, setOverview] = useState<MonitorOverviewResponse | null>(null);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [metaError, setMetaError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const [dateRangeDays, setDateRangeDays] = useState<DateRangeDays>(30);
   const [selectedPlatform, setSelectedPlatform] = useState('全平台');
   const [selectedServiceLine, setSelectedServiceLine] = useState('');
   const [selectedIntent, setSelectedIntent] = useState('');
+  const [selectedPool, setSelectedPool] = useState('');
+  const [selectedAnalysisVersion, setSelectedAnalysisVersion] = useState('');
   const [showMeta, setShowMeta] = useState(false);
 
   // Static workspace metadata (loaded once per project)
@@ -60,6 +72,9 @@ export default function ProjectOverviewPage({
     setSelectedServiceLine('');
     setSelectedIntent('');
     setSelectedPlatform('全平台');
+    setSelectedPool('');
+    setSelectedAnalysisVersion('');
+    setMetaError(null);
     Promise.all([
       api.listKnowledgeSources(project.id),
       api.monitorSummary(project.id),
@@ -73,35 +88,51 @@ export default function ProjectOverviewPage({
         setReport(r);
         setWorkflow(w);
       })
-      .catch(() => {});
+      .catch((err: unknown) => {
+        if (!active) return;
+        setMetaError(err instanceof Error ? err.message : '加载工作区概览元数据失败');
+      });
     return () => {
       active = false;
     };
-  }, [project.id]);
+  }, [project.id, reloadNonce]);
 
-  // Server-side multi-dimensional overview aggregation (days + service_line + intent)
+  // Single backend source of truth: push days + service_line + intent + platform + pool + analysis_version
   useEffect(() => {
     let active = true;
+    setOverviewError(null);
     api
       .getMonitorOverview(project.id, {
         days: dateRangeDays,
         service_line: selectedServiceLine || undefined,
         intent: selectedIntent || undefined,
+        platform: selectedPlatform !== '全平台' ? selectedPlatform : undefined,
+        pool: selectedPool || undefined,
+        analysis_version: selectedAnalysisVersion || undefined,
       })
       .then((res) => {
         if (!active) return;
         setOverview(res);
       })
-      .catch(() => {});
+      .catch((err: unknown) => {
+        if (!active) return;
+        setOverviewError(err instanceof Error ? err.message : '加载监测总览数据失败，请稍后重试');
+      });
     return () => {
       active = false;
     };
-  }, [project.id, dateRangeDays, selectedServiceLine, selectedIntent]);
+  }, [
+    project.id,
+    dateRangeDays,
+    selectedServiceLine,
+    selectedIntent,
+    selectedPlatform,
+    selectedPool,
+    selectedAnalysisVersion,
+    reloadNonce,
+  ]);
 
-  const isDemoData =
-    project.clinic_name.includes('虚构') ||
-    project.clinic_name.includes('演示') ||
-    project.brand_name.includes('演示');
+  const isDemoData = Boolean(overview?.is_demo_project);
 
   const rangedObservations = useMemo(() => overview?.observations || [], [overview]);
   const rangedBatches = useMemo(() => overview?.batch_trends || [], [overview]);
@@ -127,67 +158,50 @@ export default function ProjectOverviewPage({
     return ['全平台', ...merged];
   }, [overview]);
 
-  const scopedValidObs = useMemo(
-    () =>
-      rangedObservations.filter((o) => {
-        if (o.status !== 'ok') return false;
-        if (selectedPlatform !== '全平台' && o.platform !== selectedPlatform) return false;
-        return true;
-      }),
-    [rangedObservations, selectedPlatform]
+  const availableVersions = useMemo(
+    () => overview?.available_analysis_versions || ['legacy_v1'],
+    [overview]
   );
 
+  const scopedValidObs = useMemo(
+    () => rangedObservations.filter((o) => o.status === 'ok'),
+    [rangedObservations]
+  );
+
+  // All KPI figures come strictly from backend snapshot cross-section (P1-01 / P1-04 / P1-05 / P1-09)
   const questionCount = overview ? overview.question_count : monitor?.question_count || 0;
-  const effectiveSamples = scopedValidObs.length;
-  const effectiveMentionRate =
-    effectiveSamples > 0
-      ? Number(
-          ((scopedValidObs.filter((o) => o.mentioned).length / effectiveSamples) * 100).toFixed(1)
-        )
-      : null;
-  const effectiveCiteRate =
-    effectiveSamples > 0
-      ? Number(((scopedValidObs.filter((o) => o.cited).length / effectiveSamples) * 100).toFixed(1))
-      : null;
-  const officialCiteRate =
-    effectiveSamples > 0
-      ? Number(
-          (
-            (scopedValidObs.filter(
-              (o) => Boolean(o.official_cited) || o.citations.some((c) => c.is_official)
-            ).length /
-              effectiveSamples) *
-            100
-          ).toFixed(1)
-        )
-      : null;
-  const thirdPartyCiteRate =
-    effectiveSamples > 0
-      ? Number(
-          (
-            (scopedValidObs.filter(
-              (o) => Boolean(o.third_party_cited) || o.citations.some((c) => !c.is_official)
-            ).length /
-              effectiveSamples) *
-            100
-          ).toFixed(1)
-        )
-      : null;
+  const snapshotPairs = overview?.snapshot_pair_count ?? 0;
+  const expectedPairs = overview?.expected_pair_count ?? 0;
+  const validSamples = overview?.valid_sample_count ?? 0;
+  const failedSamples = overview?.failed_sample_count ?? 0;
+  const failureRate = overview?.failure_rate ?? null;
+  const coverageRate = overview?.sampling_coverage_rate ?? null;
+  const missingPlatforms = overview?.missing_platforms || [];
 
-  const p0Count = scopedValidObs.filter((o) => o.risk_level === 'p0').length;
-  const approvedFacts = kb?.counts.approved || 0;
+  const effectiveMentionRate = overview?.mention_rate ?? null;
+  const ambiguousMentionCount = overview?.ambiguous_mention_count ?? 0;
+  const effectiveCiteRate = overview?.citation_rate ?? null;
+  const officialCiteRate = overview?.official_citation_rate ?? null;
+  const thirdPartyCiteRate = overview?.third_party_citation_rate ?? null;
+  const officialOnlyCiteRate = overview?.official_only_citation_rate ?? null;
+  const mixedCiteRate = overview?.mixed_citation_rate ?? null;
+  const thirdPartyOnlyCiteRate = overview?.third_party_only_citation_rate ?? null;
+  const providerCiteRate = overview?.provider_citation_rate ?? null;
+  const inlineUrlCiteRate = overview?.inline_url_citation_rate ?? null;
 
-  // Composite GEO Visibility Health Score (0-100) derived strictly from real DB metrics
-  const healthScore = useMemo(() => {
-    if (effectiveMentionRate === null) return null;
-    const citePart = effectiveCiteRate ?? 0;
-    const factBonus = approvedFacts > 0 ? 15 : 0;
-    const p0Penalty = Math.min(25, p0Count * 12);
-    return Math.max(
-      0,
-      Math.min(100, Math.round(effectiveMentionRate * 0.55 + citePart * 0.3 + factBonus - p0Penalty))
-    );
-  }, [effectiveMentionRate, effectiveCiteRate, approvedFacts, p0Count]);
+  const avgBrandRank = overview?.avg_brand_rank ?? null;
+  const top1RankRate = overview?.top1_rank_rate ?? null;
+  const top3RankRate = overview?.top3_rank_rate ?? null;
+  const rankedSampleCount = overview?.ranked_sample_count ?? 0;
+  const mentionVolumeRank = overview?.mention_volume_rank ?? null;
+  const mentionVolumeTotal =
+    overview?.mention_volume_total_entities ?? 1 + project.competitors.length;
+
+  const p0Count = overview?.p0_count ?? 0;
+  const p0ConfirmedCount = overview?.p0_confirmed_count ?? 0;
+  const p0PendingCount = overview?.p0_pending_count ?? 0;
+  const approvedFacts = overview ? overview.approved_fact_count : kb?.counts.approved || 0;
+  const activeAnalysisVersion = overview?.analysis_version || 'legacy_v1';
 
   // Real batch-over-batch delta inside current window
   const batchDelta = useMemo(() => {
@@ -200,26 +214,7 @@ export default function ProjectOverviewPage({
     return Number((curr - prev).toFixed(1));
   }, [rangedBatches]);
 
-  // Brand rank across scoped valid observations
-  const brandRankInfo = useMemo(() => {
-    if (effectiveSamples === 0) return { rank: null as number | null, total: 1 + project.competitors.length };
-    const comps = new Set<string>(project.competitors);
-    scopedValidObs.forEach((o) => o.competitors_found.forEach((c) => comps.add(c)));
-    comps.delete(project.brand_name);
-    const brandHits = scopedValidObs.filter((o) => o.mentioned).length;
-    const rows = [
-      { name: project.brand_name, isBrand: true, hits: brandHits },
-      ...Array.from(comps).map((name) => ({
-        name,
-        isBrand: false,
-        hits: scopedValidObs.filter((o) => o.competitors_found.includes(name)).length,
-      })),
-    ].sort((a, b) => (b.hits !== a.hits ? b.hits - a.hits : a.isBrand ? -1 : 1));
-    const idx = rows.findIndex((r) => r.isBrand);
-    return { rank: idx >= 0 ? idx + 1 : null, total: rows.length };
-  }, [effectiveSamples, scopedValidObs, project.brand_name, project.competitors]);
-
-  // Dynamic primary CTA strictly aligned with current project readiness state
+  // Dynamic primary CTA strictly aligned with real project readiness & risk state (no fabricated healthScore)
   const primaryAction = useMemo(() => {
     if (questionCount === 0) {
       return {
@@ -228,7 +223,7 @@ export default function ProjectOverviewPage({
         tab: 'monitor' as GeoTab,
       };
     }
-    if (effectiveSamples === 0) {
+    if (snapshotPairs === 0) {
       return {
         label: '开始首次监测',
         hint: `已就绪 ${questionCount} 题，等待首次采样`,
@@ -238,19 +233,23 @@ export default function ProjectOverviewPage({
     if (p0Count > 0) {
       return {
         label: '处理高风险误述',
-        hint: `检测到 ${p0Count} 条高风险误述待纠偏`,
+        hint: `截面发现 ${p0Count} 条 P0 事实冲突（已确认 ${p0ConfirmedCount} · 待复核 ${p0PendingCount}）`,
         tab: 'optimize' as GeoTab,
+      };
+    }
+    if (snapshotPairs < 5) {
+      return {
+        label: '补齐采样覆盖',
+        hint: `当前仅 ${snapshotPairs} 组题×平台截面，样本量偏小`,
+        tab: 'monitor' as GeoTab,
       };
     }
     return {
       label: '查看诊断与优化',
-      hint:
-        healthScore !== null && healthScore >= 75
-          ? '可见度良好 · 可继续巩固高权重信源'
-          : '有提升空间 · 建议生成合规信源内容',
+      hint: `截面覆盖 ${snapshotPairs}/${expectedPairs} 题×平台 · 失败率 ${failureRate ?? 0}%`,
       tab: 'optimize' as GeoTab,
     };
-  }, [questionCount, effectiveSamples, p0Count, healthScore]);
+  }, [questionCount, snapshotPairs, expectedPairs, failureRate, p0Count, p0ConfirmedCount, p0PendingCount]);
 
   const stages = [
     {
@@ -374,30 +373,58 @@ export default function ProjectOverviewPage({
                   </option>
                 ))}
               </select>
+
+              <select
+                className="filter-select"
+                aria-label="按问题池筛选"
+                value={selectedPool}
+                onChange={(e) => setSelectedPool(e.target.value)}
+              >
+                <option value="">全部问题池</option>
+                <option value="benchmark">核心基准池</option>
+                <option value="active">常规监测池</option>
+                <option value="candidate">候选待筛池</option>
+              </select>
+
+              {availableVersions.length > 1 && (
+                <select
+                  className="filter-select"
+                  aria-label="切换分析规则版本"
+                  value={selectedAnalysisVersion || activeAnalysisVersion}
+                  onChange={(e) => setSelectedAnalysisVersion(e.target.value)}
+                >
+                  {availableVersions.map((ver) => (
+                    <option key={ver} value={ver}>
+                      {ANALYSIS_VERSION_LABELS[ver] || ver}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
 
           <div className="ov-score-cta">
-            <ScoreRing score={healthScore} size={46} stroke={4.5} />
             <div>
               <div
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: 4,
+                  gap: 6,
                   fontSize: 11.5,
                   color: 'var(--text-muted)',
                 }}
               >
-                <span>AI 可见度体检总分</span>
+                <span>
+                  口径：{ANALYSIS_VERSION_LABELS[activeAnalysisVersion] || activeAnalysisVersion}
+                </span>
                 <span
                   className="metric-help-tip"
-                  title="综合口径：品牌提及率 × 55% + 来源引用率 × 30% + 已审核权威事实加分 15% - 高风险误述扣分（无有效样本时显示待评估）"
+                  title={`所有指标均由后端按「(问题 × 平台) 最新有效截面」统一计算（metric_version: ${overview?.metric_version || 'overview_snapshot_v2'}）。离线重算口径仅重新解释既有原文，不代表平台复测变化。`}
                 >
                   <HelpCircle size={12} />
                 </span>
               </div>
-              <div style={{ fontSize: 12.5, fontWeight: 600, marginTop: 1 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, marginTop: 2 }}>
                 {primaryAction.hint}
               </div>
             </div>
@@ -411,6 +438,39 @@ export default function ProjectOverviewPage({
             </button>
           </div>
         </div>
+
+        {(overviewError || metaError) && (
+          <div
+            role="alert"
+            style={{
+              marginTop: 10,
+              padding: '8px 12px',
+              borderRadius: 10,
+              border: '1px solid rgba(225, 29, 72, 0.3)',
+              background: 'rgba(225, 29, 72, 0.07)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              fontSize: 12.5,
+              color: 'var(--danger)',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <AlertTriangle size={14} />
+              {overviewError || metaError}
+            </span>
+            <button
+              type="button"
+              className="btn"
+              style={{ padding: '3px 10px', fontSize: 12 }}
+              onClick={() => setReloadNonce((n) => n + 1)}
+            >
+              <RefreshCw size={12} />
+              重试
+            </button>
+          </div>
+        )}
 
         {showMeta && (
           <div className="project-meta-drawer" style={{ marginTop: 10 }}>
@@ -434,13 +494,14 @@ export default function ProjectOverviewPage({
         )}
       </section>
 
-      {/* Retained Compact 5-Card KPI Shell (Monitoring Results 3 + Actions & Risk 2) */}
+      {/* 5 Transparent Core KPI Cards (100% Backend Snapshot Cross-Section) */}
       <div className="ov-kpi-shell">
         <div className="ov-kpi-group">
           <div className="ov-kpi-eyebrow">
             监测结果（近 {dateRangeDays} 天 · {selectedPlatform}
             {selectedServiceLine ? ` · ${selectedServiceLine}` : ''}
-            {selectedIntent ? ` · ${selectedIntent}` : ''}）
+            {selectedIntent ? ` · ${selectedIntent}` : ''}
+            {selectedPool ? ` · ${selectedPool}` : ''} · 截面去重口径）
           </div>
           <div className="ov-kpi-grid-3">
             <button
@@ -450,10 +511,10 @@ export default function ProjectOverviewPage({
             >
               <div className="ov-kpi-head">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  平均可见度
+                  品牌提及率
                   <span
                     className="metric-help-tip"
-                    title="口径：有效采样回答中明确提及本院品牌或别名的样本占比（采样失败的样本已剔除分母）"
+                    title="口径：按 (问题 × 平台) 取时间窗内最新一条有效回答作为截面分母，统计经消歧确认提及本院品牌或别名的占比（同一题反复跑多次不会拉高权重；同名异地待确认样本单独标出）"
                   >
                     <HelpCircle size={12} />
                   </span>
@@ -465,11 +526,13 @@ export default function ProjectOverviewPage({
               </div>
               <div className="ov-kpi-foot">
                 <span>
-                  {effectiveSamples === 0
+                  {snapshotPairs === 0
                     ? '待首次采样'
-                    : batchDelta !== null
-                      ? `较上期 ${batchDelta >= 0 ? '+' : ''}${batchDelta}pp · ${effectiveSamples} 样本`
-                      : `基于 ${effectiveSamples} 条有效样本`}
+                    : ambiguousMentionCount > 0
+                      ? `${snapshotPairs} 截面 · ${ambiguousMentionCount} 条同名待确认`
+                      : batchDelta !== null
+                        ? `较上批 ${batchDelta >= 0 ? '+' : ''}${batchDelta}pp · ${snapshotPairs} 截面`
+                        : `基于 ${snapshotPairs} 组题×平台截面`}
                 </span>
                 <ArrowRight size={11} />
               </div>
@@ -478,10 +541,10 @@ export default function ProjectOverviewPage({
             <button type="button" className="ov-kpi-card" onClick={() => onNavigate('reports')}>
               <div className="ov-kpi-head">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  竞品综合排位
+                  AI 推荐位次
                   <span
                     className="metric-help-tip"
-                    title="口径：按当前时间窗口与所选 AI 平台下的品牌可见度由高到低排序"
+                    title="口径：仅统计 AI 回答中出现明确推荐位次（如清单排序/首推）的样本均值与首推/前三占比；与下方「提及热度排位（按命中次数）」明确分离，避免概念混用"
                   >
                     <HelpCircle size={12} />
                   </span>
@@ -489,13 +552,17 @@ export default function ProjectOverviewPage({
                 <Award size={14} color="var(--text-muted)" />
               </div>
               <div className="ov-kpi-val">
-                {brandRankInfo.rank ? `第 ${brandRankInfo.rank} 名` : '—'}
+                {avgBrandRank !== null ? `均第 ${avgBrandRank} 位` : '—'}
               </div>
               <div className="ov-kpi-foot">
                 <span>
-                  {effectiveSamples === 0
-                    ? `已配置 ${brandRankInfo.total} 家机构 · 待采样`
-                    : `对比 ${brandRankInfo.total} 家医美机构`}
+                  {snapshotPairs === 0
+                    ? `已配置 ${mentionVolumeTotal} 家机构 · 待采样`
+                    : rankedSampleCount > 0
+                      ? `首推 ${top1RankRate ?? 0}% · 前三 ${top3RankRate ?? 0}%`
+                      : mentionVolumeRank !== null
+                        ? `暂无明确排序 · 提及热度第 ${mentionVolumeRank}/${mentionVolumeTotal}`
+                        : `已检 ${snapshotPairs} 截面 · 暂无排序`}
                 </span>
                 <ArrowRight size={11} />
               </div>
@@ -508,10 +575,10 @@ export default function ProjectOverviewPage({
             >
               <div className="ov-kpi-head">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  来源引用率
+                  有效引用率
                   <span
                     className="metric-help-tip"
-                    title="口径：有效回答中附带官网链接或外部权威媒体引用网址的样本占比"
+                    title={`互斥拆解：仅官网 ${officialOnlyCiteRate ?? 0}% + 混合(官+三方) ${mixedCiteRate ?? 0}% + 仅第三方 ${thirdPartyOnlyCiteRate ?? 0}%（三项之和严格 ≤ 引用率，绝不超过 100%）。来源区分：平台原生搜索引用 ${providerCiteRate ?? 0}% · 正文内联链接 ${inlineUrlCiteRate ?? 0}%`}
                   >
                     <HelpCircle size={12} />
                   </span>
@@ -523,9 +590,9 @@ export default function ProjectOverviewPage({
               </div>
               <div className="ov-kpi-foot">
                 <span>
-                  {effectiveSamples === 0
+                  {snapshotPairs === 0
                     ? '待首次采样'
-                    : `官网 ${officialCiteRate ?? 0}% · 第三方 ${thirdPartyCiteRate ?? 0}%`}
+                    : `仅官 ${officialOnlyCiteRate ?? 0}% · 混 ${mixedCiteRate ?? 0}% · 三方 ${thirdPartyOnlyCiteRate ?? 0}%`}
                 </span>
                 <ArrowRight size={11} />
               </div>
@@ -534,16 +601,30 @@ export default function ProjectOverviewPage({
         </div>
 
         <div className="ov-kpi-group">
-          <div className="ov-kpi-eyebrow">待办与风控</div>
+          <div className="ov-kpi-eyebrow">采样质量与风控</div>
           <div className="ov-kpi-grid-2">
-            <button type="button" className="ov-kpi-card" onClick={() => onNavigate('content')}>
+            <button type="button" className="ov-kpi-card" onClick={() => onNavigate('monitor')}>
               <div className="ov-kpi-head">
-                <span>待审核签发</span>
-                <FileCheck2 size={14} color="var(--text-muted)" />
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  采样覆盖率
+                  <span
+                    className="metric-help-tip"
+                    title={`口径：实际获得有效回答的 (问题 × 平台) 截面数 / 应采截面数（${snapshotPairs}/${expectedPairs}）。有效样本 ${validSamples} 条，失败 ${failedSamples} 条（失败率 ${failureRate ?? 0}%）。${missingPlatforms.length > 0 ? `当前缺采平台：${missingPlatforms.join('、')}` : '全部监测平台均有有效样本'}`}
+                  >
+                    <HelpCircle size={12} />
+                  </span>
+                </span>
+                <Activity size={14} color="var(--text-muted)" />
               </div>
-              <div className="ov-kpi-val">{workflow?.pending_review_drafts ?? 0} 份</div>
+              <div className="ov-kpi-val">
+                {coverageRate === null ? '—' : `${coverageRate}%`}
+              </div>
               <div className="ov-kpi-foot">
-                <span>累计 {workflow?.draft_count ?? 0} 份信源稿件</span>
+                <span>
+                  {expectedPairs === 0
+                    ? '尚未配置活跃问题'
+                    : `截面 ${snapshotPairs}/${expectedPairs} · 失败率 ${failureRate ?? 0}%`}
+                </span>
                 <ArrowRight size={11} />
               </div>
             </button>
@@ -552,7 +633,7 @@ export default function ProjectOverviewPage({
               type="button"
               className={`ov-kpi-card ${p0Count > 0 ? 'danger' : ''}`}
               onClick={() => {
-                if (effectiveSamples === 0) {
+                if (snapshotPairs === 0) {
                   onNavigate('monitor');
                   return;
                 }
@@ -569,10 +650,10 @@ export default function ProjectOverviewPage({
             >
               <div className="ov-kpi-head">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  高风险误述
+                  事实冲突 (P0)
                   <span
                     className="metric-help-tip"
-                    title="检测 AI 回答中将正规医美机构误述为生活美容、无执业资质或资质混淆的高危信号"
+                    title="按分句作用域识别针对本院品牌的高危资质混淆/事实冲突，区分「人工已确认」与「规则待复核」，避免跨分句误报竞品负面"
                   >
                     <HelpCircle size={12} />
                   </span>
@@ -580,7 +661,7 @@ export default function ProjectOverviewPage({
                 <ShieldAlert
                   size={14}
                   color={
-                    effectiveSamples === 0
+                    snapshotPairs === 0
                       ? 'var(--text-muted)'
                       : p0Count > 0
                         ? 'var(--danger)'
@@ -592,22 +673,22 @@ export default function ProjectOverviewPage({
                 className="ov-kpi-val"
                 style={{
                   color:
-                    effectiveSamples === 0
+                    snapshotPairs === 0
                       ? 'var(--text-muted)'
                       : p0Count > 0
                         ? 'var(--danger)'
                         : 'var(--good)',
                 }}
               >
-                {effectiveSamples === 0 ? '—' : `${p0Count} 条`}
+                {snapshotPairs === 0 ? '—' : `${p0Count} 条`}
               </div>
               <div className="ov-kpi-foot">
                 <span>
-                  {effectiveSamples === 0
+                  {snapshotPairs === 0
                     ? '待首次监测，暂无法判断'
                     : p0Count > 0
-                      ? '高危资质混淆 · 立即纠偏'
-                      : `已检 ${effectiveSamples} 样本 · 未发现`}
+                      ? `已确认 ${p0ConfirmedCount} · 待复核 ${p0PendingCount}`
+                      : `已检 ${snapshotPairs} 截面 · 未发现`}
                 </span>
                 <ArrowRight size={11} />
               </div>
@@ -631,12 +712,13 @@ export default function ProjectOverviewPage({
         {/* Part 2: Platform Performance Bar Chart */}
         <PlatformPerformanceCard
           observations={rangedObservations}
+          platformMetrics={overview?.platform_metrics}
           platforms={platformNames}
           selectedPlatform={selectedPlatform}
           onChangePlatform={setSelectedPlatform}
           officialCiteRate={officialCiteRate}
           thirdPartyCiteRate={thirdPartyCiteRate}
-          totalValidCount={effectiveSamples}
+          totalValidCount={validSamples}
           dateRangeDays={dateRangeDays}
         />
       </div>

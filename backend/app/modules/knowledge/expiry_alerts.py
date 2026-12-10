@@ -23,6 +23,7 @@ from backend.app.core.models import (
     KnowledgeSourceVersion,
 )
 from backend.app.modules.geo_monitor.alerts import mask_webhook_url, validate_webhook_url
+from backend.app.modules.knowledge.fact_queries import resolve_effective_approved_version
 
 logger = logging.getLogger(__name__)
 EXPIRING_SOON_DAYS = 30
@@ -115,10 +116,9 @@ def check_expiring_credentials_once(
             .order_by(KnowledgeSourceVersion.version.desc())
         ).all()
     )
-    latest_ver_by_src: dict[str, KnowledgeSourceVersion] = {}
+    versions_by_src: dict[str, list[KnowledgeSourceVersion]] = {}
     for v in versions:
-        if v.source_id not in latest_ver_by_src:
-            latest_ver_by_src[v.source_id] = v
+        versions_by_src.setdefault(v.source_id, []).append(v)
 
     # Collect recently alerted source IDs (within 24h)
     recently_alerted: set[str] = set()
@@ -138,11 +138,11 @@ def check_expiring_credentials_once(
     newly_alerted = 0
 
     for sid, src in src_map.items():
-        ver = latest_ver_by_src.get(sid)
+        ver = resolve_effective_approved_version(
+            versions_by_src.get(sid) or [],
+            include_expired=True,
+        )
         if ver is None or ver.expires_at is None:
-            continue
-        # Only alert active approved credentials (or already-approved credentials that crossed expiry)
-        if ver.status not in ("approved", "expired"):
             continue
         exp = _aware_utc(ver.expires_at)
         if exp is None:

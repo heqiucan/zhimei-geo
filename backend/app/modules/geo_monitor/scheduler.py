@@ -792,6 +792,16 @@ class MonitorRuntime:
                 raw_payload["retry_of"] = retry_of_obs_id
             if parsed.get("fact_check"):
                 raw_payload["fact_check"] = parsed["fact_check"]
+            if parsed.get("analysis_version"):
+                raw_payload["analysis_version"] = parsed["analysis_version"]
+            if parsed.get("mention_status"):
+                raw_payload["mention_status"] = parsed["mention_status"]
+            if parsed.get("mention_evidence"):
+                raw_payload["mention_evidence"] = parsed["mention_evidence"]
+            if "provider_cited" in parsed:
+                raw_payload["provider_cited"] = bool(parsed["provider_cited"])
+            if "inline_url_cited" in parsed:
+                raw_payload["inline_url_cited"] = bool(parsed["inline_url_cited"])
 
             obs = GeoObservation(
                 org_id=batch.org_id,

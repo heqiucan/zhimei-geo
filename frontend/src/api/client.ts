@@ -1,7 +1,10 @@
 import type {
   AgentsOverview,
+  AnalysisRunSummary,
   AuthSession,
   ComplianceScanResult,
+  DisambiguationRulesPayload,
+  DisambiguationRulesResponse,
   EstimateCostResponse,
   EvidenceMatrixResponse,
   GatewayOverview,
@@ -28,6 +31,7 @@ import type {
   MemberItem,
   MonitorOverviewResponse,
   MonitorSummaryResponse,
+  ObservationAnalysisItem,
   ObservationsPagedResponse,
   QuestionActivePoolType,
   QuestionClusterDetailResponse,
@@ -37,6 +41,8 @@ import type {
   QuestionPagedResponse,
   QuestionPoolType,
   QuestionQueryType,
+  ReanalyzeRequest,
+  ReanalyzeResponse,
   ReportSummaryResponse,
   ScheduleDashboardResponse,
   WorkflowDraftItem,
@@ -279,6 +285,8 @@ export const api = {
       intent?: string;
       platform?: string;
       pool?: string;
+      analysis_version?: string;
+      reanalyze_run_id?: string;
     }
   ) => {
     const qs = new URLSearchParams();
@@ -287,11 +295,66 @@ export const api = {
     if (params?.intent) qs.set('intent', params.intent);
     if (params?.platform) qs.set('platform', params.platform);
     if (params?.pool) qs.set('pool', params.pool);
+    if (params?.analysis_version) qs.set('analysis_version', params.analysis_version);
+    if (params?.reanalyze_run_id) qs.set('reanalyze_run_id', params.reanalyze_run_id);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<MonitorOverviewResponse>(
       `/api/v1/geo/projects/${projectId}/monitor/overview${suffix}`
     );
   },
+  getDisambiguationRules: (projectId: string) =>
+    request<DisambiguationRulesResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/disambiguation-rules`
+    ),
+  updateDisambiguationRules: (projectId: string, payload: DisambiguationRulesPayload) =>
+    request<DisambiguationRulesResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/disambiguation-rules`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+  reanalyzeObservations: (projectId: string, payload: ReanalyzeRequest) =>
+    request<ReanalyzeResponse>(`/api/v1/geo/projects/${projectId}/monitor/reanalyze`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listAnalysisRuns: (projectId: string, limit = 20) =>
+    request<AnalysisRunSummary[]>(
+      `/api/v1/geo/projects/${projectId}/monitor/analyses/runs?limit=${limit}`
+    ),
+  listObservationAnalyses: (
+    projectId: string,
+    params?: {
+      reanalyze_run_id?: string;
+      analysis_version?: string;
+      mention_status?: string;
+      human_review_status?: string;
+      risk_level?: string;
+      limit?: number;
+    }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.reanalyze_run_id) qs.set('reanalyze_run_id', params.reanalyze_run_id);
+    if (params?.analysis_version) qs.set('analysis_version', params.analysis_version);
+    if (params?.mention_status) qs.set('mention_status', params.mention_status);
+    if (params?.human_review_status) qs.set('human_review_status', params.human_review_status);
+    if (params?.risk_level) qs.set('risk_level', params.risk_level);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<ObservationAnalysisItem[]>(
+      `/api/v1/geo/projects/${projectId}/monitor/analyses${suffix}`
+    );
+  },
+  reviewObservationAnalysis: (
+    projectId: string,
+    analysisId: string,
+    payload: {
+      decision: 'confirmed_match' | 'confirmed_false_positive' | 'confirmed_p0' | 'dismissed_p0';
+      note?: string;
+    }
+  ) =>
+    request<ObservationAnalysisItem>(
+      `/api/v1/geo/projects/${projectId}/monitor/analyses/${analysisId}/review`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
   listQuestions: (projectId: string) =>
     request<GeoQuestionItem[]>(`/api/v1/geo/projects/${projectId}/monitor/questions`),
   getQuestionFacets: (projectId: string) =>

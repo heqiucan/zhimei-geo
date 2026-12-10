@@ -454,20 +454,55 @@ export interface QuestionHistoryResponse {
   points: QuestionHistoryPoint[];
 }
 
+export interface MonitorOverviewPlatformMetric {
+  platform: string;
+  snapshot_pair_count: number;
+  valid_count: number;
+  failed_count: number;
+  mention_rate: number | null;
+  citation_rate: number | null;
+  official_citation_rate: number | null;
+}
+
 export interface MonitorOverviewResponse {
   days: 7 | 30 | 90 | number;
   service_line: string;
   intent: string;
   platform: string;
   pool: string;
+  metric_version: string;
+  analysis_version: string;
+  reanalyze_run_id: string;
+  available_analysis_versions: string[];
+  is_demo_project: boolean;
   question_count: number;
+  snapshot_pair_count: number;
+  expected_pair_count: number;
+  sampling_coverage_rate: number | null;
+  missing_platforms: string[];
   valid_sample_count: number;
   failed_sample_count: number;
+  failure_rate: number | null;
   mention_rate: number | null;
+  ambiguous_mention_count: number;
   citation_rate: number | null;
   official_citation_rate: number | null;
   third_party_citation_rate: number | null;
+  official_only_citation_rate: number | null;
+  mixed_citation_rate: number | null;
+  third_party_only_citation_rate: number | null;
+  provider_citation_rate: number | null;
+  inline_url_citation_rate: number | null;
+  avg_brand_rank: number | null;
+  top1_rank_rate: number | null;
+  top3_rank_rate: number | null;
+  ranked_sample_count: number;
+  mention_volume_rank: number | null;
+  mention_volume_total_entities: number;
   p0_count: number;
+  p0_confirmed_count: number;
+  p0_pending_count: number;
+  p0_rate: number | null;
   approved_fact_count: number;
   available_service_lines: {
     name: string;
@@ -476,8 +511,117 @@ export interface MonitorOverviewResponse {
   }[];
   available_intents: { name: string; count: number }[];
   available_platforms: string[];
+  platform_metrics: MonitorOverviewPlatformMetric[];
   batch_trends: BatchTrendItem[];
   observations: GeoObservationItem[];
+}
+
+export interface CityScopedAliasRule {
+  alias: string;
+  cities: string[];
+}
+
+export interface DisambiguationRulesResponse {
+  project_id: string;
+  brand_name: string;
+  clinic_name: string;
+  city: string;
+  brand_aliases: string[];
+  excluded_entities: string[];
+  city_scoped_aliases: CityScopedAliasRule[];
+  require_city_match_for_ambiguous: boolean;
+}
+
+export interface DisambiguationRulesPayload {
+  excluded_entities: string[];
+  city_scoped_aliases: CityScopedAliasRule[];
+  require_city_match_for_ambiguous: boolean;
+}
+
+export interface ReanalyzeRequest {
+  batch_id?: string;
+  days?: number;
+  mode?: 'local_rules' | 'rules_plus_llm';
+  fact_snapshot_mode?: 'as_of_observation' | 'current_facts';
+  limit?: number;
+}
+
+export interface AnalysisDiffItem {
+  observation_id: string;
+  question_id: string;
+  question_text: string;
+  platform: string;
+  v1_mentioned: boolean;
+  v2_mentioned: boolean;
+  v2_mention_status: string;
+  v1_risk_level: string;
+  v2_risk_level: string;
+  v1_brand_rank: number | null;
+  v2_brand_rank: number | null;
+  mention_evidence: Record<string, unknown>[];
+}
+
+export interface ReanalyzeResponse {
+  is_reanalysis: boolean;
+  notice: string;
+  reanalyze_run_id: string;
+  analysis_version: string;
+  baseline_version: string;
+  mode: string;
+  fact_snapshot_mode: string;
+  total_reanalyzed: number;
+  newly_mentioned: number;
+  removed_mentions: number;
+  marked_ambiguous: number;
+  marked_excluded: number;
+  p0_added: number;
+  p0_removed: number;
+  rank_changed: number;
+  sample_diffs: AnalysisDiffItem[];
+}
+
+export interface AnalysisRunSummary {
+  reanalyze_run_id: string;
+  analysis_version: string;
+  mode: string;
+  fact_snapshot_mode: string;
+  observation_count: number;
+  matched_count: number;
+  ambiguous_count: number;
+  p0_count: number;
+  reviewed_count: number;
+  created_at: string;
+}
+
+export interface ObservationAnalysisItem {
+  id: string;
+  observation_id: string;
+  question_text: string;
+  platform: string;
+  analysis_version: string;
+  reanalyze_run_id: string;
+  mode: string;
+  fact_snapshot_mode: string;
+  mention_status: string;
+  mentioned: boolean;
+  mention_evidence: Record<string, unknown>[];
+  brand_rank: number | null;
+  competitors_found: string[];
+  competitor_ranks: Record<string, number>;
+  cited: boolean;
+  official_cited: boolean;
+  third_party_cited: boolean;
+  provider_cited: boolean;
+  inline_url_cited: boolean;
+  risk_level: string;
+  inaccurate_flag: boolean;
+  inaccurate_reason: string;
+  matched_fact_ids: string[];
+  human_review_status: string;
+  human_review_note: string;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  created_at: string;
 }
 
 export interface QuestionImportPreviewItem {
@@ -701,6 +845,7 @@ export interface GeoCitationItem {
   channel_label: string;
   url: string;
   is_official: boolean;
+  source_type?: 'provider_native' | 'inline_text' | string;
 }
 
 export interface GeoObservationItem {

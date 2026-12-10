@@ -42,8 +42,7 @@ PLATFORM_LABELS = {
 
 GEO_PROBE_SYSTEM_PROMPT = (
     "你是一名客观、中立的中文消费与医疗信息助手。"
-    "请直接回答用户的中文提问；如有可靠公开来源，请在回答末尾列出参考网址（完整 https:// 链接）。"
-    "不要编造不存在的资质或链接。"
+    "请基于真实公开信息直接、客观回答用户的中文提问，不要编造不存在的机构资质、医生履历或网址。"
 )
 
 
@@ -196,7 +195,8 @@ def _openai_compatible_probe(
             answer_text=f"未配置 {label} API Key，请在 .env 中配置后重试。",
         )
 
-    user_prompt = f"（所在城市参考：{city}）{question_text}" if city and city not in question_text else question_text
+    # Keep original user question unmodified (P0-10: no city prompt injection); store city as metadata only.
+    user_prompt = question_text
     messages: list[dict] = [
         {"role": "system", "content": GEO_PROBE_SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt},
@@ -303,6 +303,8 @@ def _openai_compatible_probe(
                     "id": payload.get("id"),
                     "model": payload.get("model"),
                     "usage": payload.get("usage"),
+                    "provider_citation_urls": [c["url"] for c in collected_citations if isinstance(c, dict) and c.get("url")],
+                    **({"question_city_meta": city} if city else {}),
                     **({"retries": total_retries} if total_retries > 0 else {}),
                 },
             )

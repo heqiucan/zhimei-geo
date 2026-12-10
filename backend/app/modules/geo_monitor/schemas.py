@@ -457,24 +457,67 @@ class MonitorOverviewBatchTrend(BaseModel):
     p0_count: int = 0
 
 
+class MonitorOverviewPlatformMetric(BaseModel):
+    platform: str
+    snapshot_pair_count: int = 0
+    valid_count: int = 0
+    failed_count: int = 0
+    mention_rate: float | None = None
+    citation_rate: float | None = None
+    official_citation_rate: float | None = None
+
+
 class MonitorOverviewResponse(BaseModel):
     days: int
     service_line: str = ""
     intent: str = ""
     platform: str = ""
     pool: str = ""
+    # Metric & analysis version transparency (Batch 1)
+    metric_version: str = "overview_snapshot_v2"
+    analysis_version: str = "legacy_v1"
+    reanalyze_run_id: str = ""
+    available_analysis_versions: list[str] = Field(default_factory=list)
+    is_demo_project: bool = False
     question_count: int = 0
+    # Snapshot cross-section denominator: unique (question_id, platform) pairs with latest valid obs
+    snapshot_pair_count: int = 0
+    expected_pair_count: int = 0
+    sampling_coverage_rate: float | None = None
+    missing_platforms: list[str] = Field(default_factory=list)
     valid_sample_count: int = 0
     failed_sample_count: int = 0
+    failure_rate: float | None = None
+    # Five transparent core metrics (computed strictly on snapshot cross-section)
     mention_rate: float | None = None
+    ambiguous_mention_count: int = 0
     citation_rate: float | None = None
     official_citation_rate: float | None = None
     third_party_citation_rate: float | None = None
+    # Mutually exclusive citation breakdown (adds up to <= citation_rate, never > 100%)
+    official_only_citation_rate: float | None = None
+    mixed_citation_rate: float | None = None
+    third_party_only_citation_rate: float | None = None
+    # Native provider search citation vs inline model-written URL split (P0-10)
+    provider_citation_rate: float | None = None
+    inline_url_citation_rate: float | None = None
+    # Separate brand rank metrics (P1-09): explicit recommendation rank vs mention-count leaderboard
+    avg_brand_rank: float | None = None
+    top1_rank_rate: float | None = None
+    top3_rank_rate: float | None = None
+    ranked_sample_count: int = 0
+    mention_volume_rank: int | None = None
+    mention_volume_total_entities: int = 0
+    # Fact conflict breakdown (confirmed vs pending review)
     p0_count: int = 0
+    p0_confirmed_count: int = 0
+    p0_pending_count: int = 0
+    p0_rate: float | None = None
     approved_fact_count: int = 0
     available_service_lines: list[ServiceLineFacetItem] = Field(default_factory=list)
     available_intents: list[NamedCountItem] = Field(default_factory=list)
     available_platforms: list[str] = Field(default_factory=list)
+    platform_metrics: list[MonitorOverviewPlatformMetric] = Field(default_factory=list)
     batch_trends: list[MonitorOverviewBatchTrend] = Field(default_factory=list)
     observations: list[ObservationItem] = Field(default_factory=list)
 
@@ -659,3 +702,121 @@ class ScheduleDashboardResponse(BaseModel):
     coverage: ScheduleCoverageInfo
     health: ScheduleHealthInfo
     recent_logs: list[ScheduleExecutionLogItem] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Brand Disambiguation, Analysis Versions & Immutable Offline Reanalysis
+# ---------------------------------------------------------------------------
+
+
+class CityScopedAliasRule(BaseModel):
+    alias: str = Field(min_length=1, max_length=80)
+    cities: list[str] = Field(min_length=1)
+
+
+class DisambiguationRulesPayload(BaseModel):
+    excluded_entities: list[str] = Field(default_factory=list)
+    city_scoped_aliases: list[CityScopedAliasRule] = Field(default_factory=list)
+    require_city_match_for_ambiguous: bool = False
+
+
+class DisambiguationRulesResponse(BaseModel):
+    project_id: str
+    brand_name: str
+    clinic_name: str
+    city: str
+    brand_aliases: list[str] = Field(default_factory=list)
+    excluded_entities: list[str] = Field(default_factory=list)
+    city_scoped_aliases: list[CityScopedAliasRule] = Field(default_factory=list)
+    require_city_match_for_ambiguous: bool = False
+
+
+class ReanalyzeRequest(BaseModel):
+    batch_id: str | None = None
+    days: int | None = Field(default=None, ge=1, le=365)
+    mode: Literal["local_rules", "rules_plus_llm"] = "local_rules"
+    fact_snapshot_mode: Literal["as_of_observation", "current_facts"] = "as_of_observation"
+    limit: int | None = Field(default=2000, ge=1, le=5000)
+
+
+class AnalysisDiffItem(BaseModel):
+    observation_id: str
+    question_id: str
+    question_text: str
+    platform: str
+    v1_mentioned: bool
+    v2_mentioned: bool
+    v2_mention_status: str
+    v1_risk_level: str
+    v2_risk_level: str
+    v1_brand_rank: int | None = None
+    v2_brand_rank: int | None = None
+    mention_evidence: list[dict] = Field(default_factory=list)
+
+
+class ReanalyzeResponse(BaseModel):
+    is_reanalysis: bool = True
+    notice: str = "离线重算仅使用新规则重新解释既有原文，不代表平台复测效果变化。"
+    reanalyze_run_id: str
+    analysis_version: str
+    baseline_version: str
+    mode: str
+    fact_snapshot_mode: str
+    total_reanalyzed: int
+    newly_mentioned: int = 0
+    removed_mentions: int = 0
+    marked_ambiguous: int = 0
+    marked_excluded: int = 0
+    p0_added: int = 0
+    p0_removed: int = 0
+    rank_changed: int = 0
+    sample_diffs: list[AnalysisDiffItem] = Field(default_factory=list)
+
+
+class AnalysisRunSummary(BaseModel):
+    reanalyze_run_id: str
+    analysis_version: str
+    mode: str
+    fact_snapshot_mode: str
+    observation_count: int
+    matched_count: int
+    ambiguous_count: int
+    p0_count: int
+    reviewed_count: int
+    created_at: str
+
+
+class ObservationAnalysisItem(BaseModel):
+    id: str
+    observation_id: str
+    question_text: str = ""
+    platform: str = ""
+    analysis_version: str
+    reanalyze_run_id: str
+    mode: str
+    fact_snapshot_mode: str
+    mention_status: str
+    mentioned: bool
+    mention_evidence: list[dict] = Field(default_factory=list)
+    brand_rank: int | None = None
+    competitors_found: list[str] = Field(default_factory=list)
+    competitor_ranks: dict[str, int] = Field(default_factory=dict)
+    cited: bool
+    official_cited: bool
+    third_party_cited: bool
+    provider_cited: bool
+    inline_url_cited: bool
+    risk_level: str
+    inaccurate_flag: bool
+    inaccurate_reason: str
+    matched_fact_ids: list[str] = Field(default_factory=list)
+    human_review_status: str
+    human_review_note: str
+    reviewed_by: str | None = None
+    reviewed_at: str | None = None
+    created_at: str
+
+
+class ObservationAnalysisReviewRequest(BaseModel):
+    decision: Literal["confirmed_match", "confirmed_false_positive", "confirmed_p0", "dismissed_p0"]
+    note: str = Field(default="", max_length=500)
