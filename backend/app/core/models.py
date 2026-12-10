@@ -545,3 +545,49 @@ class GeoSiteAudit(Base):
     checks: Mapped[list[dict]] = mapped_column(JSONType, nullable=False, default=list)
     audited_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL Persistent Probe Job Queue (Batch 3 - Module 1)
+# ---------------------------------------------------------------------------
+
+
+class GeoProbeJob(Base):
+    __tablename__ = "geo_probe_jobs"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_geo_probe_jobs_idempotency_key"),
+        Index("ix_geo_probe_jobs_claim", "status", "available_at", "created_at"),
+        Index("ix_geo_probe_jobs_batch_status", "batch_id", "status"),
+        Index("ix_geo_probe_jobs_lease_expiry", "status", "lease_expires_at"),
+        Index("ix_geo_probe_jobs_org_proj", "org_id", "project_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("job"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False)
+    batch_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_monitor_batches.id"), nullable=False)
+    question_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_questions.id"), nullable=False)
+    platform_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(140), nullable=False)
+    question_text: Mapped[str] = mapped_column(Text, nullable=False)
+    city: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    retry_of_obs_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # queued | leased | completed | failed | cancelled
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued")
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    leased_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    leased_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    observation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # Explicitly marks jobs reclaimed after lease timeout so external double-billing risk is observable
+    duplicate_call_risk: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    reclaimed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

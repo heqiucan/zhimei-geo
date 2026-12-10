@@ -22,6 +22,7 @@ from backend.app.infra.probes.providers import available_probe_platforms, run_pl
 from backend.app.modules.geo_monitor.alerts import mask_webhook_url, validate_webhook_url
 from backend.app.modules.geo_monitor.fact_check import build_fast_fact_reviewer, load_approved_project_facts
 from backend.app.modules.geo_monitor.importer import parse_and_classify_import
+from backend.app.modules.geo_monitor.job_queue import cancel_batch_jobs, enqueue_batch_jobs
 from backend.app.modules.geo_monitor.normalizer import analyze_question_text
 from backend.app.modules.geo_monitor.question_service import serialize_question as _serialize_question
 from backend.app.modules.geo_monitor.scheduler import (
@@ -567,6 +568,20 @@ def enqueue_online_batch_async(
     )
     db.add(batch)
     db.flush()
+    enqueue_batch_jobs(
+        db,
+        batch=batch,
+        jobs=[
+            {
+                "question_id": q.id,
+                "question_text": q.text,
+                "city": q.city or project.city or "",
+                "platform_id": str(pid),
+            }
+            for q in questions
+            for pid in platforms
+        ],
+    )
     record_audit(
         db,
         org_id=current.org_id,
@@ -601,6 +616,7 @@ def cancel_batch(db: Session, current: CurrentUser, project_id: str, batch_id: s
 
     previous_status = batch.status
     get_monitor_runtime().request_cancel(batch.id)
+    cancel_batch_jobs(db, batch_id=batch.id)
     if batch.status == "queued":
         batch.status = "cancelled"
         batch.finished_at = utc_now()
@@ -765,6 +781,7 @@ def enqueue_batch_retry_failed(
 
     batch.status = "queued"
     batch.finished_at = None
+    enqueue_batch_jobs(db, batch=batch, jobs=retry_jobs)
     if batch.schedule_id:
         sched = db.get(GeoMonitorSchedule, batch.schedule_id)
         if sched and sched.last_batch_id == batch.id:

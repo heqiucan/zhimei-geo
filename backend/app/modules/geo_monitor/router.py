@@ -8,6 +8,7 @@ from backend.app.core.database import get_db
 from backend.app.core.security import CurrentUser, get_current_user, require_roles
 from backend.app.modules.geo_monitor import (
     evidence_service,
+    job_queue,
     overview_service,
     publish_loop_service,
     question_service,
@@ -52,6 +53,7 @@ from backend.app.modules.geo_monitor.schemas import (
     QuestionPagedResponse,
     QuestionRowItem,
     QuestionUpdateRequest,
+    QueueStatusResponse,
     ReanalyzeRequest,
     ReanalyzeResponse,
     ScheduleCreateRequest,
@@ -771,3 +773,18 @@ def get_publish_loop_comparison(
     return publish_loop_service.get_publish_comparison(
         db, current, project_id, loop_id, reprobe_batch_id=reprobe_batch_id
     )
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL Persistent Probe Queue Observability (Batch 3 - Module 1)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/queue/status", response_model=QueueStatusResponse)
+def get_probe_queue_status(
+    project_id: str,
+    limit: int = Query(default=20, ge=1, le=100),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> QueueStatusResponse:
+    return job_queue.get_project_queue_status(db, current, project_id, limit=limit)

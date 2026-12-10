@@ -15,6 +15,7 @@ from backend.app.core.models import (
 )
 from backend.app.core.security import CurrentUser
 from backend.app.modules.geo_monitor.alerts import mask_webhook_url, validate_webhook_url
+from backend.app.modules.geo_monitor.job_queue import enqueue_batch_jobs
 from backend.app.modules.geo_monitor.scheduler import (
     compute_next_run_at,
     get_monitor_runtime,
@@ -433,6 +434,20 @@ def run_schedule_now(
     )
     db.add(batch)
     db.flush()
+    enqueue_batch_jobs(
+        db,
+        batch=batch,
+        jobs=[
+            {
+                "question_id": q.id,
+                "question_text": q.text,
+                "city": q.city or "",
+                "platform_id": str(pid),
+            }
+            for q in questions
+            for pid in platforms
+        ],
+    )
 
     sched.last_run_at = now
     sched.last_batch_id = batch.id

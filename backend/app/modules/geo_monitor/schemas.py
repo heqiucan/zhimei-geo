@@ -957,3 +957,45 @@ class PublishCampaignComparisonResponse(BaseModel):
     audit_metadata: dict = Field(default_factory=dict)
     markdown_filename: str
     markdown_content: str
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL Persistent Probe Queue Status (Batch 3 - Module 1)
+# ---------------------------------------------------------------------------
+
+
+class ProbeJobItem(BaseModel):
+    id: str
+    batch_id: str
+    question_id: str
+    platform_id: str
+    status: str
+    attempt_count: int = 0
+    max_attempts: int = 3
+    leased_by: str | None = None
+    lease_expires_at: str | None = None
+    heartbeat_at: str | None = None
+    observation_id: str | None = None
+    duplicate_call_risk: bool = False
+    reclaimed_count: int = 0
+    last_error: str = ""
+    created_at: str
+    finished_at: str | None = None
+
+
+class QueueStatusResponse(BaseModel):
+    project_id: str
+    db_dialect: str
+    skip_locked_enabled: bool
+    per_platform_inflight_limit: int
+    queued_count: int = 0
+    leased_count: int = 0
+    completed_count: int = 0
+    failed_count: int = 0
+    cancelled_count: int = 0
+    expired_lease_count: int = 0
+    reclaimed_total: int = 0
+    duplicate_call_risk_count: int = 0
+    inflight_by_platform: dict[str, int] = Field(default_factory=dict)
+    recent_jobs: list[ProbeJobItem] = Field(default_factory=list)
+    honest_boundary_note: str = ""

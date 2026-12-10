@@ -39,6 +39,7 @@ from backend.app.infra.probes.parser import (
     analyze_answer,
 )
 from backend.app.infra.probes.providers import PLATFORM_LABELS
+from backend.app.modules.geo_monitor.job_queue import enqueue_batch_jobs
 from backend.app.modules.geo_monitor.scheduler import get_monitor_runtime
 from backend.app.modules.geo_monitor.schemas import (
     PublishCampaignComparisonResponse,
@@ -738,6 +739,20 @@ def trigger_publish_reprobe(
     )
     db.add(batch)
     db.flush()
+    enqueue_batch_jobs(
+        db,
+        batch=batch,
+        jobs=[
+            {
+                "question_id": q.id,
+                "question_text": q.text,
+                "city": q.city or project.city or "",
+                "platform_id": str(pid),
+            }
+            for q in questions
+            for pid in platforms
+        ],
+    )
 
     campaign.reprobe_batch_id = batch.id
     history_ids = list(campaign.reprobe_batch_ids or [])

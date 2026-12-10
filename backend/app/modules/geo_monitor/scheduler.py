@@ -27,6 +27,7 @@ from backend.app.core.models import (
     GeoMonitorBatch,
     GeoMonitorSchedule,
     GeoObservation,
+    GeoProbeJob,
     GeoProject,
     GeoQuestion,
     Organization,
@@ -34,6 +35,18 @@ from backend.app.core.models import (
 from backend.app.infra.probes.parser import analyze_answer
 from backend.app.modules.geo_monitor.alerts import send_p0_alert_webhook
 from backend.app.modules.geo_monitor.fact_check import build_fast_fact_reviewer, load_approved_project_facts
+from backend.app.modules.geo_monitor.job_queue import (
+    DEFAULT_LEASE_SECONDS,
+    DEFAULT_PER_PLATFORM_INFLIGHT,
+    cancel_batch_jobs,
+    claim_next_jobs,
+    complete_job_result,
+    count_pending_batch_jobs,
+    enqueue_batch_jobs,
+    heartbeat_job,
+    make_worker_id,
+    reclaim_expired_leases,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -210,12 +223,15 @@ class MonitorRuntime:
         self._poller_task: asyncio.Task | None = None
         self._stop_event: asyncio.Event | None = None
         self._last_expiry_check_at: datetime | None = None
+        self.worker_id: str = make_worker_id()
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
         self._batch_sem = asyncio.Semaphore(self.max_concurrent_batches)
         self._stop_event = asyncio.Event()
-        await asyncio.to_thread(self.recover_interrupted_batches)
+        resumable = await asyncio.to_thread(self._recover_and_find_resumable_batches)
+        for batch_id in resumable:
+            self._create_batch_task(batch_id)
         if self.scheduler_enabled:
             self._poller_task = asyncio.create_task(self._poll_loop(), name="geo-monitor-schedule-poller")
 
@@ -241,9 +257,18 @@ class MonitorRuntime:
         self._loop = None
 
     def recover_interrupted_batches(self) -> int:
-        """Converge stale queued/running batches left behind by an unclean process exit."""
+        """Converge stale queued/running/cancelling batches and reclaim expired DB job leases."""
+        count, _resumable = self._recover_interrupted_batches_detail()
+        return count
+
+    def _recover_and_find_resumable_batches(self) -> list[str]:
+        _count, resumable = self._recover_interrupted_batches_detail()
+        return resumable
+
+    def _recover_interrupted_batches_detail(self) -> tuple[int, list[str]]:
         session = get_session_factory()()
         try:
+            reclaim_info = reclaim_expired_leases(session)
             stale = list(
                 session.scalars(
                     select(GeoMonitorBatch).where(
@@ -252,23 +277,49 @@ class MonitorRuntime:
                 ).all()
             )
             if not stale:
-                return 0
+                if reclaim_info["requeued"] or reclaim_info["failed_max_attempts"] or reclaim_info["completed_already_persisted"]:
+                    session.commit()
+                return 0, []
+
             now = utc_now()
+            resumable_batch_ids: list[str] = []
+            handled = 0
             for batch in stale:
-                final_status = "cancelled" if batch.status == "cancelling" else "partial_failed"
-                batch.status = final_status
+                if batch.status == "cancelling":
+                    cancel_batch_jobs(session, batch_id=batch.id, now=now)
+                    batch.status = "cancelled"
+                    batch.finished_at = now
+                    if batch.schedule_id:
+                        sched = session.get(GeoMonitorSchedule, batch.schedule_id)
+                        if sched and sched.last_batch_id == batch.id:
+                            sched.last_status = "cancelled"
+                            sched.last_error = ""
+                    handled += 1
+                    continue
+
+                pending_jobs = count_pending_batch_jobs(session, batch_id=batch.id)
+                if pending_jobs > 0:
+                    # Persistent PG jobs remain -> re-queue cleanly for automatic resumption!
+                    batch.status = "queued"
+                    resumable_batch_ids.append(batch.id)
+                    handled += 1
+                    continue
+
+                batch.status = "partial_failed"
                 batch.finished_at = now
                 if batch.schedule_id:
                     sched = session.get(GeoMonitorSchedule, batch.schedule_id)
                     if sched and sched.last_batch_id == batch.id:
-                        sched.last_status = final_status
-                        sched.last_error = "" if final_status == "cancelled" else "服务重启，未完成批次已自动收敛"
+                        sched.last_status = "partial_failed"
+                        sched.last_error = "服务重启，未完成批次已自动收敛"
+                handled += 1
+
             session.commit()
-            return len(stale)
+            return handled, resumable_batch_ids
         except Exception:
             session.rollback()
             logger.exception("Failed to recover interrupted monitor batches on startup")
-            return 0
+            return 0, []
         finally:
             session.close()
 
@@ -339,6 +390,9 @@ class MonitorRuntime:
 
         while not self._stop_event.is_set():
             try:
+                reclaimed_batches = await asyncio.to_thread(self._tick_reclaim_leases)
+                for batch_id in reclaimed_batches:
+                    self._create_batch_task(batch_id)
                 batch_ids = await asyncio.to_thread(self.tick_due_schedules, None, False)
                 for batch_id in batch_ids:
                     self._create_batch_task(batch_id)
@@ -358,6 +412,25 @@ class MonitorRuntime:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=self.poll_seconds)
             except asyncio.TimeoutError:
                 continue
+
+    def _tick_reclaim_leases(self) -> list[str]:
+        session = get_session_factory()()
+        try:
+            info = reclaim_expired_leases(session)
+            if info["requeued"] or info["failed_max_attempts"] or info["completed_already_persisted"]:
+                session.commit()
+                return [
+                    bid
+                    for bid in info["affected_batch_ids"]
+                    if count_pending_batch_jobs(session, batch_id=bid) > 0
+                ]
+            return []
+        except Exception:
+            session.rollback()
+            logger.exception("Expired lease reclamation tick failed")
+            return []
+        finally:
+            session.close()
 
     def tick_expiring_credentials(self) -> dict:
         """Periodically scan approved credentials for expiring_soon/expired items and send alerts."""
@@ -502,6 +575,20 @@ class MonitorRuntime:
                 )
                 session.add(batch)
                 session.flush()
+                enqueue_batch_jobs(
+                    session,
+                    batch=batch,
+                    jobs=[
+                        {
+                            "question_id": q.id,
+                            "question_text": q.text,
+                            "city": q.city or "",
+                            "platform_id": str(pid),
+                        }
+                        for q in questions
+                        for pid in platforms
+                    ],
+                )
 
                 sched.last_run_at = check_now
                 sched.last_batch_id = batch.id
@@ -544,6 +631,61 @@ class MonitorRuntime:
         async with self._batch_sem:
             await self._run_batch_inner(batch_id, retry_jobs=retry_jobs)
 
+    def _claim_single_batch_job(self, batch_id: str) -> tuple[dict | None, bool]:
+        """Claim one job from PG persistent queue for `batch_id`; returns (job_dict, has_more_pending)."""
+        session = get_session_factory()()
+        try:
+            claimed = claim_next_jobs(
+                session,
+                worker_id=self.worker_id,
+                limit=1,
+                batch_id=batch_id,
+                lease_seconds=DEFAULT_LEASE_SECONDS,
+                per_platform_inflight_limit=DEFAULT_PER_PLATFORM_INFLIGHT,
+            )
+            if claimed:
+                j = claimed[0]
+                payload = {
+                    "job_id": j.id,
+                    "question_id": j.question_id,
+                    "question_text": j.question_text,
+                    "city": j.city,
+                    "platform_id": j.platform_id,
+                    "retry_of": j.retry_of_obs_id,
+                }
+                session.commit()
+                return payload, True
+            has_queued = bool(
+                session.scalar(
+                    select(GeoProbeJob.id)
+                    .where(
+                        GeoProbeJob.batch_id == batch_id,
+                        GeoProbeJob.status == "queued",
+                    )
+                    .limit(1)
+                )
+            )
+            return None, has_queued
+        finally:
+            session.close()
+
+    def _heartbeat_single_job(self, job_id: str) -> bool:
+        session = get_session_factory()()
+        try:
+            ok = heartbeat_job(
+                session,
+                job_id=job_id,
+                worker_id=self.worker_id,
+                lease_seconds=DEFAULT_LEASE_SECONDS,
+            )
+            session.commit()
+            return ok
+        except Exception:
+            session.rollback()
+            return False
+        finally:
+            session.close()
+
     async def _run_batch_inner(
         self,
         batch_id: str,
@@ -551,14 +693,14 @@ class MonitorRuntime:
         retry_jobs: list[dict[str, str]] | None = None,
     ) -> None:
         is_retry = retry_jobs is not None
-        # Phase 1: Load job plan + approved facts and mark batch running in a short DB session.
+        # Phase 1: Ensure persistent GeoProbeJob rows exist & mark batch running.
         job_meta = await asyncio.to_thread(self._prepare_batch, batch_id, retry_jobs)
         if job_meta is None:
             return
 
-        jobs: list[dict[str, str]] = job_meta["jobs"]
+        total_jobs: int = job_meta["job_count"]
         approved_facts: list[dict] = job_meta["approved_facts"]
-        probe_sem = asyncio.Semaphore(self.probe_concurrency)
+        worker_count = max(1, min(self.probe_concurrency, total_jobs))
         write_lock = asyncio.Lock()
         quota_exhausted = asyncio.Event()
         cancelled_event = asyncio.Event()
@@ -566,8 +708,17 @@ class MonitorRuntime:
             cancelled_event.set()
         p0_samples: list[dict[str, str]] = []
 
-        async def _worker(job: dict[str, str]) -> None:
-            async with probe_sem:
+        async def _keep_lease_alive(job_id: str, stop_hb: asyncio.Event) -> None:
+            interval = max(10.0, DEFAULT_LEASE_SECONDS / 3.0)
+            while not stop_hb.is_set():
+                try:
+                    await asyncio.wait_for(stop_hb.wait(), timeout=interval)
+                    return
+                except asyncio.TimeoutError:
+                    await asyncio.to_thread(self._heartbeat_single_job, job_id)
+
+        async def _consumer() -> None:
+            while True:
                 if (
                     batch_id in self._cancelled_batches
                     or cancelled_event.is_set()
@@ -577,12 +728,31 @@ class MonitorRuntime:
                 if await asyncio.to_thread(self._is_batch_cancelled_in_db, batch_id):
                     cancelled_event.set()
                     return
-                res = await asyncio.to_thread(
-                    _call_platform_probe,
-                    platform_id=job["platform_id"],
-                    question_text=job["question_text"],
-                    city=job["city"],
-                )
+
+                job, has_queued = await asyncio.to_thread(self._claim_single_batch_job, batch_id)
+                if job is None:
+                    if not has_queued:
+                        return
+                    await asyncio.sleep(0.05)
+                    continue
+
+                stop_hb = asyncio.Event()
+                hb_task = asyncio.create_task(_keep_lease_alive(job["job_id"], stop_hb))
+                try:
+                    res = await asyncio.to_thread(
+                        _call_platform_probe,
+                        platform_id=job["platform_id"],
+                        question_text=job["question_text"],
+                        city=job["city"],
+                    )
+                finally:
+                    stop_hb.set()
+                    hb_task.cancel()
+                    try:
+                        await hb_task
+                    except asyncio.CancelledError:
+                        pass
+
                 async with write_lock:
                     outcome = await asyncio.to_thread(
                         self._persist_single_result,
@@ -593,6 +763,7 @@ class MonitorRuntime:
                         approved_facts=approved_facts,
                         is_retry=is_retry,
                         retry_of_obs_id=job.get("retry_of"),
+                        job_id=job["job_id"],
                     )
                     if outcome.get("cancelled"):
                         cancelled_event.set()
@@ -602,7 +773,7 @@ class MonitorRuntime:
                         p0_samples.append(outcome["p0_sample"])
 
         try:
-            await asyncio.gather(*(_worker(job) for job in jobs))
+            await asyncio.gather(*(_consumer() for _ in range(worker_count)))
             summary = await asyncio.to_thread(
                 self._finalize_batch,
                 batch_id=batch_id,
@@ -610,7 +781,7 @@ class MonitorRuntime:
                 quota_exhausted=quota_exhausted.is_set(),
                 p0_count=len(p0_samples),
                 is_retry=is_retry,
-                retry_count=len(jobs) if is_retry else 0,
+                retry_count=total_jobs if is_retry else 0,
             )
             if summary and p0_samples:
                 await self._dispatch_p0_alert(summary=summary, p0_samples=p0_samples)
@@ -622,7 +793,7 @@ class MonitorRuntime:
                 quota_exhausted=False,
                 p0_count=len(p0_samples),
                 is_retry=is_retry,
-                retry_count=len(jobs) if is_retry else 0,
+                retry_count=total_jobs if is_retry else 0,
             )
             raise
         except Exception as exc:
@@ -689,6 +860,10 @@ class MonitorRuntime:
                             }
                         )
 
+            # Persist job rows idempotently in geo_probe_jobs (skips any already enqueued at HTTP submit time)
+            enqueue_batch_jobs(session, batch=batch, jobs=jobs)
+            pending_count = count_pending_batch_jobs(session, batch_id=batch.id)
+
             batch.status = "running"
             if batch.schedule_id:
                 sched = session.get(GeoMonitorSchedule, batch.schedule_id)
@@ -698,7 +873,7 @@ class MonitorRuntime:
                     sched.last_batch_id = batch.id
                     sched.last_error = ""
             session.commit()
-            return {"jobs": jobs, "approved_facts": approved_facts}
+            return {"job_count": max(pending_count, len(jobs)), "approved_facts": approved_facts}
         finally:
             session.close()
 
@@ -712,9 +887,28 @@ class MonitorRuntime:
         approved_facts: list[dict] | None = None,
         is_retry: bool = False,
         retry_of_obs_id: str | None = None,
+        job_id: str | None = None,
     ) -> dict:
         session = get_session_factory()()
         try:
+            # Idempotency guard: if this persistent job already landed an observation, never write twice!
+            if job_id:
+                existing_job = session.get(GeoProbeJob, job_id)
+                if existing_job is not None and existing_job.observation_id:
+                    complete_job_result(
+                        session,
+                        job_id=job_id,
+                        final_status="completed",
+                        observation_id=existing_job.observation_id,
+                    )
+                    session.commit()
+                    batch_now = session.get(GeoMonitorBatch, batch_id)
+                    return {
+                        "quota_exhausted": False,
+                        "p0_sample": None,
+                        "cancelled": bool(batch_now and batch_now.status in ("cancelling", "cancelled")),
+                    }
+
             batch = session.get(GeoMonitorBatch, batch_id)
             if batch is None:
                 return {}
@@ -751,9 +945,9 @@ class MonitorRuntime:
                     project=project,
                     answer_text=effective_answer,
                     explicit_citations=[
-                        c["url"]
+                        (c["url"] if isinstance(c, dict) else c)
                         for c in (probe_result.citations or [])
-                        if isinstance(c, dict) and c.get("url")
+                        if (isinstance(c, dict) and c.get("url")) or (isinstance(c, str) and c.strip())
                     ],
                     approved_facts=approved_facts,
                     llm_reviewer=reviewer,
@@ -829,6 +1023,15 @@ class MonitorRuntime:
                 raw_payload=raw_payload,
             )
             session.add(obs)
+            session.flush()
+            if job_id:
+                complete_job_result(
+                    session,
+                    job_id=job_id,
+                    final_status="completed" if effective_status == "ok" else "failed",
+                    observation_id=obs.id,
+                    error_text=effective_error or "",
+                )
             session.commit()
             return {
                 "quota_exhausted": quota_exhausted,
@@ -858,8 +1061,11 @@ class MonitorRuntime:
 
             if cancelled or batch.status in ("cancelling", "cancelled"):
                 final_status = "cancelled"
+                cancel_batch_jobs(session, batch_id=batch.id)
             elif quota_exhausted or batch.failed_count > 0 or (batch.valid_count + batch.failed_count) < batch.total_count:
                 final_status = "partial_failed"
+                if quota_exhausted:
+                    cancel_batch_jobs(session, batch_id=batch.id)
             else:
                 final_status = "completed"
 
