@@ -12,7 +12,7 @@ import type { GeoTab } from '../../../app/navigation';
 import { HighlightedText, SideDrawer } from '../../../shared/geoComponents';
 import { useGeoStore } from '../../../shared/geoStore';
 
-const CORE_PLATFORMS = ['DeepSeek', '智谱清言', '豆包', 'Kimi'];
+const CORE_PLATFORMS = ['DeepSeek', '智谱清言', '豆包', 'Kimi', '千问', '元宝'];
 
 function formatTime(iso: string): string {
   const d = new Date(iso);

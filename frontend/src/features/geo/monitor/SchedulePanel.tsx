@@ -56,6 +56,8 @@ const PLATFORM_FALLBACK_LABELS: Record<string, string> = {
   zhipu: '智谱清言',
   doubao: '豆包',
   kimi: 'Kimi',
+  qwen: '千问',
+  yuanbao: '元宝',
 };
 
 const STATUS_META: Record<string, { label: string; tone: string }> = {
@@ -185,6 +187,8 @@ export default function SchedulePanel({
       { id: 'deepseek', label: 'DeepSeek', configured: false, web_search: false },
       { id: 'doubao', label: '豆包', configured: false, web_search: false },
       { id: 'kimi', label: 'Kimi', configured: false, web_search: false },
+      { id: 'qwen', label: '千问', configured: false, web_search: true },
+      { id: 'yuanbao', label: '元宝', configured: false, web_search: true },
     ];
   }, [platforms]);
 

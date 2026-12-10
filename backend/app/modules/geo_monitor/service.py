@@ -54,8 +54,14 @@ PLATFORM_NAME_TO_ID = {
     "智谱清言": "zhipu",
     "豆包": "doubao",
     "Kimi": "kimi",
+    "千问": "qwen",
+    "通义千问": "qwen",
+    "元宝": "yuanbao",
+    "腾讯元宝": "yuanbao",
+    "混元": "yuanbao",
+    "腾讯混元": "yuanbao",
 }
-SUPPORTED_PLATFORM_IDS = {"deepseek", "zhipu", "doubao", "kimi"}
+SUPPORTED_PLATFORM_IDS = {"deepseek", "zhipu", "doubao", "kimi", "qwen", "yuanbao"}
 
 
 def _normalize_platforms(raw_platforms: list[str]) -> list[str]:
@@ -70,6 +76,10 @@ def _normalize_platforms(raw_platforms: list[str]) -> list[str]:
             pid = "kimi"
         elif pid == "deepseek-chat":
             pid = "deepseek"
+        elif pid == "dashscope":
+            pid = "qwen"
+        elif pid == "hunyuan":
+            pid = "yuanbao"
         if pid not in SUPPORTED_PLATFORM_IDS:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

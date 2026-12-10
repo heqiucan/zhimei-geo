@@ -43,6 +43,8 @@ const PLATFORM_SHORT: Record<string, string> = {
   智谱清言: '智',
   豆包: '豆',
   Kimi: 'K',
+  千问: '千',
+  元宝: '元',
 };
 
 const POOL_BADGE: Record<string, { label: string; tone: string }> = {

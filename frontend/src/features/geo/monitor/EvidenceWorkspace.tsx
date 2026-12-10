@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ChevronRight,
@@ -27,7 +27,7 @@ import EvidenceCompareDrawer from './EvidenceCompareDrawer';
 import { consumePendingEvidenceFilter } from './evidenceNavState';
 
 type EvidenceViewMode = 'matrix' | 'list' | 'citations';
-const CORE_PLATFORMS = ['DeepSeek', '智谱清言', '豆包', 'Kimi'];
+const CORE_PLATFORMS = ['DeepSeek', '智谱清言', '豆包', 'Kimi', '千问', '元宝'];
 
 function formatDateTime(iso: string): string {
   const d = new Date(iso);
@@ -165,6 +165,9 @@ export default function EvidenceWorkspace({
     return () => clearTimeout(t);
   }, [searchInput]);
 
+  const serverPage = viewMode === 'citations' ? 1 : page;
+  const serverPageSize = viewMode === 'citations' ? 10 : pageSize;
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -180,8 +183,8 @@ export default function EvidenceWorkspace({
           service_line: serviceLineFilter || undefined,
           intent: intentFilter || undefined,
           q: debouncedSearch || undefined,
-          page,
-          page_size: pageSize,
+          page: serverPage,
+          page_size: serverPageSize,
         });
         setMatrix(res);
       } else if (viewMode === 'list') {
@@ -197,8 +200,8 @@ export default function EvidenceWorkspace({
           intent: intentFilter || undefined,
           q: debouncedSearch || undefined,
           exclude_failed: !statusFilter && excludeFailedInList,
-          page,
-          page_size: pageSize,
+          page: serverPage,
+          page_size: serverPageSize,
         });
         setPagedObs(res);
       } else {
@@ -224,8 +227,8 @@ export default function EvidenceWorkspace({
     intentFilter,
     debouncedSearch,
     excludeFailedInList,
-    page,
-    pageSize,
+    serverPage,
+    serverPageSize,
   ]);
 
   useEffect(() => {
@@ -276,6 +279,11 @@ export default function EvidenceWorkspace({
   const totalRows =
     viewMode === 'matrix' ? matrix?.total || 0 : viewMode === 'list' ? pagedObs?.total || 0 : citations.length;
   const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedCitations = useMemo(
+    () => citations.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [citations, safePage, pageSize]
+  );
 
   return (
     <div className="mw-shell">
@@ -356,10 +364,13 @@ export default function EvidenceWorkspace({
             role="tab"
             aria-selected={viewMode === 'citations'}
             className={`mw-view-tab ${viewMode === 'citations' ? 'active' : ''}`}
-            onClick={() => setViewMode('citations')}
+            onClick={() => {
+              setViewMode('citations');
+              setPage(1);
+            }}
           >
             <Globe2 size={14} />
-            AI 引用信源追踪
+            AI 引用信源追踪{citations.length > 0 ? ` (${citations.length})` : ''}
           </button>
         </div>
       </section>
@@ -571,31 +582,30 @@ export default function EvidenceWorkspace({
           </div>
         )}
 
-        {/* VIEW 1: 4-Platform Comparison Matrix */}
+        {/* VIEW 1: 6-Platform Comparison Matrix */}
         {viewMode === 'matrix' && (
           <div className="mw-table-wrap">
             <table className="mw-table">
               <thead>
                 <tr>
                   <th>问题 / 业务线与意图</th>
-                  <th style={{ width: 155 }}>DeepSeek</th>
-                  <th style={{ width: 155 }}>智谱清言</th>
-                  <th style={{ width: 155 }}>豆包</th>
-                  <th style={{ width: 155 }}>Kimi</th>
+                  {CORE_PLATFORMS.map((plat) => (
+                    <th key={plat} style={{ width: 132 }}>{plat}</th>
+                  ))}
                   <th style={{ width: 92 }}>操作</th>
                 </tr>
               </thead>
               <tbody>
                 {loading && (
                   <tr>
-                    <td colSpan={6} className="muted" style={{ textAlign: 'center', padding: 36 }}>
+                    <td colSpan={CORE_PLATFORMS.length + 2} className="muted" style={{ textAlign: 'center', padding: 36 }}>
                       正在聚合多平台回答横评矩阵…
                     </td>
                   </tr>
                 )}
                 {!loading && (matrix?.items.length || 0) === 0 && (
                   <tr>
-                    <td colSpan={6} className="muted" style={{ textAlign: 'center', padding: 40 }}>
+                    <td colSpan={CORE_PLATFORMS.length + 2} className="muted" style={{ textAlign: 'center', padding: 40 }}>
                       {totalFailedInBanner > 0
                         ? '当前暂无有效成功样本（全部失败记录已在上方自动折叠，配好 Key 后点击「一键重试失败」即可补采）。'
                         : '暂无落库回答证据，点击右上角「发起在线监测」或「导入 C 端真实回答」。'}
@@ -813,8 +823,8 @@ export default function EvidenceWorkspace({
                   </tr>
                 )}
                 {!loading &&
-                  citations.map((c, idx) => (
-                    <tr key={`${c.domain}-${idx}`}>
+                  pagedCitations.map((c, idx) => (
+                    <tr key={`${c.domain}-${(safePage - 1) * pageSize + idx}`}>
                       <td>
                         <div className="mw-q-title">{c.domain}</div>
                         <div className="mw-q-sub">{c.channel}</div>
@@ -835,48 +845,51 @@ export default function EvidenceWorkspace({
         )}
 
         {/* Pagination Footer */}
-        {viewMode !== 'citations' && (
-          <div className="mw-pagination">
-            <div>
-              共 <strong>{totalRows}</strong> {viewMode === 'matrix' ? '道已采样问题' : '条观测记录'}
-            </div>
-            <div className="mw-page-btns">
-              <button
-                type="button"
-                className="mw-page-btn"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-              >
-                上一页
-              </button>
-              <span style={{ padding: '0 6px', fontWeight: 600 }}>
-                {page} / {totalPages}
-              </span>
-              <button
-                type="button"
-                className="mw-page-btn"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              >
-                下一页
-              </button>
-              <select
-                className="mw-select"
-                style={{ height: 30, marginLeft: 6 }}
-                value={pageSize}
-                onChange={(e) => {
-                  setPageSize(Number(e.target.value));
-                  setPage(1);
-                }}
-              >
-                <option value={10}>10 条/页</option>
-                <option value={20}>20 条/页</option>
-                <option value={50}>50 条/页</option>
-                <option value={100}>100 条/页</option>
-              </select>
-            </div>
+        <div className="mw-pagination">
+          <div>
+            共 <strong>{totalRows}</strong>{' '}
+            {viewMode === 'matrix'
+              ? '道已采样问题'
+              : viewMode === 'list'
+                ? '条观测记录'
+                : '个引用信源'}
           </div>
-        )}
+          <div className="mw-page-btns">
+            <button
+              type="button"
+              className="mw-page-btn"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              上一页
+            </button>
+            <span style={{ padding: '0 6px', fontWeight: 600 }}>
+              {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              className="mw-page-btn"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            >
+              下一页
+            </button>
+            <select
+              className="mw-select"
+              style={{ height: 30, marginLeft: 6 }}
+              value={pageSize}
+              onChange={(e) => {
+                setPageSize(Number(e.target.value));
+                setPage(1);
+              }}
+            >
+              <option value={10}>10 条/页</option>
+              <option value={20}>20 条/页</option>
+              <option value={50}>50 条/页</option>
+              <option value={100}>100 条/页</option>
+            </select>
+          </div>
+        </div>
       </section>
 
       {/* Right Slide-Over Comparison Drawer */}

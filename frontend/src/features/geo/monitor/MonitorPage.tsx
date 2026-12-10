@@ -333,7 +333,7 @@ export default function MonitorPage({
       {showManualImport && (
         <ModalDialog
           title="导入 C 端 App 真实回答快照"
-          subtitle="将豆包 / Kimi / DeepSeek / 智谱 App 实测回答粘贴落库，自动解析推荐顺位、官网引用与 P0 事实冲突"
+          subtitle="将豆包 / Kimi / DeepSeek / 智谱 / 千问 / 元宝 App 实测回答粘贴落库，自动解析推荐顺位、官网引用与 P0 事实冲突"
           onClose={() => setShowManualImport(false)}
         >
           <form className="stack" onSubmit={handleSubmitManualImport}>
@@ -365,6 +365,8 @@ export default function MonitorPage({
                 <option value="DeepSeek">DeepSeek</option>
                 <option value="智谱清言">智谱清言</option>
                 <option value="Kimi">Kimi</option>
+                <option value="千问">千问</option>
+                <option value="元宝">元宝</option>
               </select>
             </div>
             <div className="field">

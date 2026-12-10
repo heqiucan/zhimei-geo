@@ -121,7 +121,7 @@ export default function ProjectOverviewPage({
   }, [overview, selectedServiceLine]);
 
   const platformNames = useMemo(() => {
-    const defaults = ['DeepSeek', '智谱清言', '豆包', 'Kimi'];
+    const defaults = ['DeepSeek', '智谱清言', '豆包', 'Kimi', '千问', '元宝'];
     const observed = overview?.available_platforms || [];
     const merged = Array.from(new Set([...defaults, ...observed]));
     return ['全平台', ...merged];

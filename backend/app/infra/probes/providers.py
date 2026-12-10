@@ -36,6 +36,8 @@ PLATFORM_LABELS = {
     "zhipu": "智谱清言",
     "doubao": "豆包",
     "kimi": "Kimi",
+    "qwen": "千问",
+    "yuanbao": "元宝",
 }
 
 GEO_PROBE_SYSTEM_PROMPT = (
@@ -61,7 +63,15 @@ def _extract_provider_citations(payload: dict) -> list[dict]:
         if isinstance(ref, dict) and ref.get("link"):
             _add(str(ref["link"]), str(ref.get("title") or ""))
 
-    # 2. Volcengine Ark / Moonshot / OpenAI-compatible references or search_results arrays
+    # 2. Volcengine Ark / Moonshot / Qwen / Hunyuan references or search_results arrays
+    search_info = payload.get("search_info")
+    if isinstance(search_info, dict):
+        for ref in search_info.get("search_results") or []:
+            if isinstance(ref, dict):
+                url = ref.get("url") or ref.get("link") or ref.get("site_url") or ""
+                if url:
+                    _add(str(url), str(ref.get("title") or ref.get("name") or ""))
+
     for key in ("references", "search_results", "citations"):
         for ref in payload.get(key) or []:
             if isinstance(ref, str):
@@ -385,6 +395,32 @@ def run_platform_probe(*, platform_id: str, question_text: str, city: str = "") 
             web_search_enabled=kimi_ws,
             support_builtin_tool_loop=kimi_ws,
         )
+    if pid in ("qwen", "千问", "通义千问", "dashscope"):
+        qwen_model = (settings.qwen_model or "").strip() or "qwen-plus"
+        qwen_ws = bool(settings.qwen_web_search_enabled)
+        return _openai_compatible_probe(
+            platform_id="qwen",
+            api_key=settings.qwen_api_key,
+            base_url=settings.qwen_base_url,
+            model=qwen_model,
+            question_text=question_text,
+            city=city,
+            extra_body={"enable_search": True} if qwen_ws else None,
+            web_search_enabled=qwen_ws,
+        )
+    if pid in ("yuanbao", "元宝", "腾讯元宝", "hunyuan", "混元", "腾讯混元"):
+        yuanbao_model = (settings.yuanbao_model or "").strip() or "hunyuan-turbos-latest"
+        yuanbao_ws = bool(settings.yuanbao_web_search_enabled)
+        return _openai_compatible_probe(
+            platform_id="yuanbao",
+            api_key=settings.yuanbao_api_key,
+            base_url=settings.yuanbao_base_url,
+            model=yuanbao_model,
+            question_text=question_text,
+            city=city,
+            extra_body={"enable_enhancement": True} if yuanbao_ws else None,
+            web_search_enabled=yuanbao_ws,
+        )
     return ProbeResult(
         platform=platform_id,
         capture_mode="api_auto",
@@ -424,5 +460,19 @@ def available_probe_platforms() -> list[dict]:
             "configured": bool(settings.kimi_api_key),
             "web_search": bool(settings.kimi_web_search_enabled),
             "model": (settings.kimi_model or "").strip() or "moonshot-v1-8k",
+        },
+        {
+            "id": "qwen",
+            "label": "千问",
+            "configured": bool(settings.qwen_api_key),
+            "web_search": bool(settings.qwen_web_search_enabled),
+            "model": (settings.qwen_model or "").strip() or "qwen-plus",
+        },
+        {
+            "id": "yuanbao",
+            "label": "元宝",
+            "configured": bool(settings.yuanbao_api_key),
+            "web_search": bool(settings.yuanbao_web_search_enabled),
+            "model": (settings.yuanbao_model or "").strip() or "hunyuan-turbos-latest",
         },
     ]

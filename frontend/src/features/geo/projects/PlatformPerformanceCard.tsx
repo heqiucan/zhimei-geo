@@ -29,7 +29,12 @@ const SHORT_PLATFORM_LABEL: Record<string, string> = {
   豆包: '豆包',
   kimi: 'Kimi',
   Kimi: 'Kimi',
-  qwen: '通义千问',
+  qwen: '千问',
+  千问: '千问',
+  通义千问: '千问',
+  yuanbao: '元宝',
+  元宝: '元宝',
+  腾讯元宝: '元宝',
 };
 
 export default function PlatformPerformanceCard({
@@ -51,7 +56,10 @@ export default function PlatformPerformanceCard({
 
   const barItems = useMemo<PlatformBarItem[]>(() => {
     const targetPlatforms = platforms.filter((p) => p !== '全平台');
-    const list = targetPlatforms.length > 0 ? targetPlatforms : ['DeepSeek', '智谱清言', '豆包', 'Kimi'];
+    const list =
+      targetPlatforms.length > 0
+        ? targetPlatforms
+        : ['DeepSeek', '智谱清言', '豆包', 'Kimi', '千问', '元宝'];
     return list.slice(0, 6).map((plat) => {
       const subset = validObs.filter((o) => o.platform === plat);
       if (subset.length === 0) {
