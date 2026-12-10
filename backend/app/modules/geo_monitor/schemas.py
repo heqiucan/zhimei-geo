@@ -820,3 +820,140 @@ class ObservationAnalysisItem(BaseModel):
 class ObservationAnalysisReviewRequest(BaseModel):
     decision: Literal["confirmed_match", "confirmed_false_positive", "confirmed_p0", "dismissed_p0"]
     note: str = Field(default="", max_length=500)
+
+
+# ---------------------------------------------------------------------------
+# Publish Verification, Lightweight Site Audit & Post-Publish Reprobe (Batch 2)
+# ---------------------------------------------------------------------------
+
+
+class PublicationRefItem(BaseModel):
+    publication_id: str
+    draft_id: str
+    revision_id: str
+    question_id: str
+    title: str
+    channel: str
+    published_url: str
+    published_at: str
+
+
+class SiteAuditItem(BaseModel):
+    id: str
+    campaign_id: str | None = None
+    target_url: str
+    http_status: int | None = None
+    final_url: str = ""
+    content_type: str = ""
+    page_accessible: bool = False
+    page_access_status: str = "network_error"
+    page_access_detail: str = ""
+    content_published: bool = False
+    jsonld_found: bool = False
+    jsonld_valid: bool = False
+    jsonld_types: list[str] = Field(default_factory=list)
+    jsonld_matches_facts: bool = False
+    llms_txt_url: str = ""
+    llms_txt_status: str = "missing"
+    llms_txt_detail: str = ""
+    robots_txt_status: str = "missing"
+    robots_rules: dict[str, str] = Field(default_factory=dict)
+    editorial_suggestions: list[str] = Field(default_factory=list)
+    checks: list[dict] = Field(default_factory=list)
+    created_at: str
+
+
+class PublishCampaignCreateRequest(BaseModel):
+    publication_id: str | None = Field(default=None, max_length=36)
+    title: str = Field(default="", max_length=200)
+    channel: str = Field(default="official_web", max_length=32)
+    published_url: str = Field(default="", max_length=500)
+    target_question_ids: list[str] = Field(default_factory=list, max_length=200)
+    target_platforms: list[str] = Field(default_factory=lambda: ["deepseek", "zhipu"], min_length=1, max_length=6)
+    baseline_analysis_version: Literal["rules_v2", "legacy_v1"] = "rules_v2"
+    baseline_window_days: int = Field(default=30, ge=1, le=90)
+    notes: str = Field(default="", max_length=1000)
+
+
+class PublishCampaignItem(BaseModel):
+    id: str
+    project_id: str
+    publication_id: str | None = None
+    draft_id: str | None = None
+    revision_id: str | None = None
+    title: str
+    channel: str
+    published_url: str
+    published_at: str
+    target_question_ids: list[str] = Field(default_factory=list)
+    target_platforms: list[str] = Field(default_factory=list)
+    baseline_analysis_version: str = "rules_v2"
+    baseline_window_days: int = 30
+    baseline_cutoff_at: str
+    baseline_snapshot: dict = Field(default_factory=dict)
+    latest_audit: SiteAuditItem | None = None
+    reprobe_batch_id: str | None = None
+    reprobe_batch_status: str | None = None
+    reprobe_batch_ids: list[str] = Field(default_factory=list)
+    four_stage_status: list[dict] = Field(default_factory=list)
+    notes: str = ""
+    created_at: str
+    updated_at: str
+
+
+class PublishCampaignReprobeResponse(BaseModel):
+    campaign: PublishCampaignItem
+    batch: BatchItem
+
+
+class PublishMetricPeriod(BaseModel):
+    expected_pairs: int = 0
+    snapshot_pair_count: int = 0
+    valid_sample_count: int = 0
+    failed_sample_count: int = 0
+    failure_rate: float | None = None
+    sampling_coverage_rate: float | None = None
+    mention_rate: float | None = None
+    citation_rate: float | None = None
+    official_citation_rate: float | None = None
+    provider_citation_rate: float | None = None
+    inline_url_citation_rate: float | None = None
+    target_url_cited_count: int = 0
+    official_domain_cited_count: int = 0
+    avg_brand_rank: float | None = None
+    top1_rank_rate: float | None = None
+    top3_rank_rate: float | None = None
+    ranked_sample_count: int = 0
+    p0_count: int = 0
+    p0_rate: float | None = None
+    sample_ids: list[str] = Field(default_factory=list)
+
+
+class PublishQuestionDiffItem(BaseModel):
+    question_id: str
+    question_text: str
+    baseline_pair_count: int = 0
+    reprobe_pair_count: int = 0
+    baseline_mention_rate: float | None = None
+    reprobe_mention_rate: float | None = None
+    mention_delta_pp: float | None = None
+    baseline_avg_rank: float | None = None
+    reprobe_avg_rank: float | None = None
+    baseline_official_citation_rate: float | None = None
+    reprobe_official_citation_rate: float | None = None
+    baseline_target_url_cited_count: int = 0
+    reprobe_target_url_cited_count: int = 0
+    baseline_p0_count: int = 0
+    reprobe_p0_count: int = 0
+
+
+class PublishCampaignComparisonResponse(BaseModel):
+    campaign: PublishCampaignItem
+    baseline: PublishMetricPeriod
+    reprobe: PublishMetricPeriod | None = None
+    deltas: dict[str, float | int | None] = Field(default_factory=dict)
+    per_question_diffs: list[PublishQuestionDiffItem] = Field(default_factory=list)
+    four_stage_status: list[dict] = Field(default_factory=list)
+    audit_metadata: dict = Field(default_factory=dict)
+    markdown_filename: str
+    markdown_content: str

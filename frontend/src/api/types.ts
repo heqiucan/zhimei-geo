@@ -624,6 +624,153 @@ export interface ObservationAnalysisItem {
   created_at: string;
 }
 
+export interface PublicationRefItem {
+  publication_id: string;
+  draft_id: string;
+  revision_id: string;
+  question_id: string;
+  title: string;
+  channel: string;
+  published_url: string;
+  published_at: string;
+}
+
+export interface SiteAuditCheckItem {
+  key: string;
+  label: string;
+  passed: boolean;
+  status: string;
+  detail: string;
+}
+
+export interface SiteAuditItem {
+  id: string;
+  campaign_id: string | null;
+  target_url: string;
+  http_status: number | null;
+  final_url: string;
+  content_type: string;
+  page_accessible: boolean;
+  page_access_status: string;
+  page_access_detail: string;
+  content_published: boolean;
+  jsonld_found: boolean;
+  jsonld_valid: boolean;
+  jsonld_types: string[];
+  jsonld_matches_facts: boolean;
+  llms_txt_url: string;
+  llms_txt_status: string;
+  llms_txt_detail: string;
+  robots_txt_status: string;
+  robots_rules: Record<string, string>;
+  editorial_suggestions: string[];
+  checks: SiteAuditCheckItem[];
+  created_at: string;
+}
+
+export interface FourStageStatusItem {
+  key: 'page_accessible' | 'content_published' | 'crawl_observed' | 'citation_observed' | string;
+  label: string;
+  status: string;
+  detail: string;
+}
+
+export interface PublishCampaignCreatePayload {
+  publication_id?: string | null;
+  title?: string;
+  channel?: string;
+  published_url?: string;
+  target_question_ids: string[];
+  target_platforms: string[];
+  baseline_analysis_version?: 'rules_v2' | 'legacy_v1';
+  baseline_window_days?: number;
+  notes?: string;
+}
+
+export interface PublishCampaignItem {
+  id: string;
+  project_id: string;
+  publication_id: string | null;
+  draft_id: string | null;
+  revision_id: string | null;
+  title: string;
+  channel: string;
+  published_url: string;
+  published_at: string;
+  target_question_ids: string[];
+  target_platforms: string[];
+  baseline_analysis_version: string;
+  baseline_window_days: number;
+  baseline_cutoff_at: string;
+  baseline_snapshot: Record<string, unknown>;
+  latest_audit: SiteAuditItem | null;
+  reprobe_batch_id: string | null;
+  reprobe_batch_status: string | null;
+  reprobe_batch_ids: string[];
+  four_stage_status: FourStageStatusItem[];
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PublishCampaignReprobeResponse {
+  campaign: PublishCampaignItem;
+  batch: GeoBatchItem;
+}
+
+export interface PublishMetricPeriod {
+  expected_pairs: number;
+  snapshot_pair_count: number;
+  valid_sample_count: number;
+  failed_sample_count: number;
+  failure_rate: number | null;
+  sampling_coverage_rate: number | null;
+  mention_rate: number | null;
+  citation_rate: number | null;
+  official_citation_rate: number | null;
+  provider_citation_rate: number | null;
+  inline_url_citation_rate: number | null;
+  target_url_cited_count: number;
+  official_domain_cited_count: number;
+  avg_brand_rank: number | null;
+  top1_rank_rate: number | null;
+  top3_rank_rate: number | null;
+  ranked_sample_count: number;
+  p0_count: number;
+  p0_rate: number | null;
+  sample_ids: string[];
+}
+
+export interface PublishQuestionDiffItem {
+  question_id: string;
+  question_text: string;
+  baseline_pair_count: number;
+  reprobe_pair_count: number;
+  baseline_mention_rate: number | null;
+  reprobe_mention_rate: number | null;
+  mention_delta_pp: number | null;
+  baseline_avg_rank: number | null;
+  reprobe_avg_rank: number | null;
+  baseline_official_citation_rate: number | null;
+  reprobe_official_citation_rate: number | null;
+  baseline_target_url_cited_count: number;
+  reprobe_target_url_cited_count: number;
+  baseline_p0_count: number;
+  reprobe_p0_count: number;
+}
+
+export interface PublishCampaignComparisonResponse {
+  campaign: PublishCampaignItem;
+  baseline: PublishMetricPeriod;
+  reprobe: PublishMetricPeriod | null;
+  deltas: Record<string, number | null>;
+  per_question_diffs: PublishQuestionDiffItem[];
+  four_stage_status: FourStageStatusItem[];
+  audit_metadata: Record<string, unknown>;
+  markdown_filename: string;
+  markdown_content: string;
+}
+
 export interface QuestionImportPreviewItem {
   text: string;
   original_text: string;

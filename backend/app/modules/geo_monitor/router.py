@@ -9,6 +9,7 @@ from backend.app.core.security import CurrentUser, get_current_user, require_rol
 from backend.app.modules.geo_monitor import (
     evidence_service,
     overview_service,
+    publish_loop_service,
     question_service,
     reanalyze_service,
     schedule_dashboard,
@@ -34,6 +35,11 @@ from backend.app.modules.geo_monitor.schemas import (
     ObservationItem,
     ObservationsPagedResponse,
     OnlineBatchCreateRequest,
+    PublishCampaignComparisonResponse,
+    PublishCampaignCreateRequest,
+    PublishCampaignItem,
+    PublishCampaignReprobeResponse,
+    PublicationRefItem,
     QuestionBatchActionRequest,
     QuestionBatchActionResponse,
     QuestionBatchCreateRequest,
@@ -53,6 +59,7 @@ from backend.app.modules.geo_monitor.schemas import (
     ScheduleItem,
     ScheduleRunResponse,
     ScheduleUpdateRequest,
+    SiteAuditItem,
 )
 
 router = APIRouter(prefix="/api/v1/geo/projects/{project_id}/monitor", tags=["geo-monitor"])
@@ -698,3 +705,69 @@ def review_observation_analysis(
     db: Session = Depends(get_db),
 ) -> ObservationAnalysisItem:
     return reanalyze_service.review_observation_analysis(db, current, project_id, analysis_id, payload)
+
+
+# ---------------------------------------------------------------------------
+# Publish Verification, Lightweight Site Audit & Post-Publish Reprobe (Batch 2)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/publish-loops/publications", response_model=list[PublicationRefItem])
+def list_publish_loop_publications(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[PublicationRefItem]:
+    return publish_loop_service.list_project_publications_ref(db, current, project_id)
+
+
+@router.get("/publish-loops", response_model=list[PublishCampaignItem])
+def list_publish_loops(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[PublishCampaignItem]:
+    return publish_loop_service.list_publish_campaigns(db, current, project_id)
+
+
+@router.post("/publish-loops", response_model=PublishCampaignItem, status_code=status.HTTP_201_CREATED)
+def create_publish_loop(
+    project_id: str,
+    payload: PublishCampaignCreateRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> PublishCampaignItem:
+    return publish_loop_service.create_publish_campaign(db, current, project_id, payload)
+
+
+@router.post("/publish-loops/{loop_id}/audit", response_model=SiteAuditItem, status_code=status.HTTP_201_CREATED)
+def audit_publish_loop(
+    project_id: str,
+    loop_id: str,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator", "compliance_reviewer")),
+    db: Session = Depends(get_db),
+) -> SiteAuditItem:
+    return publish_loop_service.trigger_publish_site_audit(db, current, project_id, loop_id)
+
+
+@router.post("/publish-loops/{loop_id}/reprobe", response_model=PublishCampaignReprobeResponse, status_code=status.HTTP_201_CREATED)
+def reprobe_publish_loop(
+    project_id: str,
+    loop_id: str,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> PublishCampaignReprobeResponse:
+    return publish_loop_service.trigger_publish_reprobe(db, current, project_id, loop_id)
+
+
+@router.get("/publish-loops/{loop_id}/comparison", response_model=PublishCampaignComparisonResponse)
+def get_publish_loop_comparison(
+    project_id: str,
+    loop_id: str,
+    reprobe_batch_id: str | None = Query(default=None),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PublishCampaignComparisonResponse:
+    return publish_loop_service.get_publish_comparison(
+        db, current, project_id, loop_id, reprobe_batch_id=reprobe_batch_id
+    )

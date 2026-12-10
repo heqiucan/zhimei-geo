@@ -32,7 +32,7 @@ def upgrade() -> None:
     if "disambiguation_rules" not in proj_cols:
         op.add_column(
             "geo_projects",
-            sa.Column("disambiguation_rules", JSONType(), nullable=False, server_default=sa.text("'{}'")),
+            sa.Column("disambiguation_rules", JSONType, nullable=False, server_default=sa.text("'{}'")),
         )
 
     # 2. Append-only versioned derivation table geo_observation_analyses
@@ -50,22 +50,22 @@ def upgrade() -> None:
             sa.Column("fact_snapshot_mode", sa.String(24), nullable=False, server_default="as_of_observation"),
             sa.Column("mention_status", sa.String(24), nullable=False, server_default="not_mentioned"),
             sa.Column("mentioned", sa.Boolean(), nullable=False, server_default=sa.false()),
-            sa.Column("mention_evidence", JSONType(), nullable=False, server_default=sa.text("'[]'")),
+            sa.Column("mention_evidence", JSONType, nullable=False, server_default=sa.text("'[]'")),
             sa.Column("brand_rank", sa.Integer(), nullable=True),
-            sa.Column("competitors_found", JSONType(), nullable=False, server_default=sa.text("'[]'")),
-            sa.Column("competitor_ranks", JSONType(), nullable=False, server_default=sa.text("'{}'")),
+            sa.Column("competitors_found", JSONType, nullable=False, server_default=sa.text("'[]'")),
+            sa.Column("competitor_ranks", JSONType, nullable=False, server_default=sa.text("'{}'")),
             sa.Column("cited", sa.Boolean(), nullable=False, server_default=sa.false()),
             sa.Column("official_cited", sa.Boolean(), nullable=False, server_default=sa.false()),
             sa.Column("third_party_cited", sa.Boolean(), nullable=False, server_default=sa.false()),
             sa.Column("provider_cited", sa.Boolean(), nullable=False, server_default=sa.false()),
             sa.Column("inline_url_cited", sa.Boolean(), nullable=False, server_default=sa.false()),
-            sa.Column("citations", JSONType(), nullable=False, server_default=sa.text("'[]'")),
-            sa.Column("matched_fact_ids", JSONType(), nullable=False, server_default=sa.text("'[]'")),
+            sa.Column("citations", JSONType, nullable=False, server_default=sa.text("'[]'")),
+            sa.Column("matched_fact_ids", JSONType, nullable=False, server_default=sa.text("'[]'")),
             sa.Column("sentiment", sa.String(24), nullable=False, server_default="neutral"),
             sa.Column("risk_level", sa.String(16), nullable=False, server_default="none"),
             sa.Column("inaccurate_flag", sa.Boolean(), nullable=False, server_default=sa.false()),
             sa.Column("inaccurate_reason", sa.Text(), nullable=False, server_default=""),
-            sa.Column("fact_check", JSONType(), nullable=False, server_default=sa.text("'{}'")),
+            sa.Column("fact_check", JSONType, nullable=False, server_default=sa.text("'{}'")),
             sa.Column("human_review_status", sa.String(32), nullable=False, server_default="none"),
             sa.Column("human_review_note", sa.Text(), nullable=False, server_default=""),
             sa.Column("reviewed_by", sa.String(36), sa.ForeignKey("sys_users.id"), nullable=True),

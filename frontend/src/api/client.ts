@@ -33,6 +33,11 @@ import type {
   MonitorSummaryResponse,
   ObservationAnalysisItem,
   ObservationsPagedResponse,
+  PublicationRefItem,
+  PublishCampaignComparisonResponse,
+  PublishCampaignCreatePayload,
+  PublishCampaignItem,
+  PublishCampaignReprobeResponse,
   QuestionActivePoolType,
   QuestionClusterDetailResponse,
   QuestionFacetsResponse,
@@ -45,6 +50,7 @@ import type {
   ReanalyzeResponse,
   ReportSummaryResponse,
   ScheduleDashboardResponse,
+  SiteAuditItem,
   WorkflowDraftItem,
   WorkflowStatusResponse,
   WorkflowTaskItem,
@@ -355,6 +361,35 @@ export const api = {
       `/api/v1/geo/projects/${projectId}/monitor/analyses/${analysisId}/review`,
       { method: 'PATCH', body: JSON.stringify(payload) }
     ),
+  listPublishLoopPublications: (projectId: string) =>
+    request<PublicationRefItem[]>(
+      `/api/v1/geo/projects/${projectId}/monitor/publish-loops/publications`
+    ),
+  listPublishLoops: (projectId: string) =>
+    request<PublishCampaignItem[]>(`/api/v1/geo/projects/${projectId}/monitor/publish-loops`),
+  createPublishLoop: (projectId: string, payload: PublishCampaignCreatePayload) =>
+    request<PublishCampaignItem>(`/api/v1/geo/projects/${projectId}/monitor/publish-loops`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  auditPublishLoop: (projectId: string, loopId: string) =>
+    request<SiteAuditItem>(
+      `/api/v1/geo/projects/${projectId}/monitor/publish-loops/${loopId}/audit`,
+      { method: 'POST' }
+    ),
+  reprobePublishLoop: (projectId: string, loopId: string) =>
+    request<PublishCampaignReprobeResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/publish-loops/${loopId}/reprobe`,
+      { method: 'POST' }
+    ),
+  getPublishLoopComparison: (projectId: string, loopId: string, reprobeBatchId?: string) => {
+    const suffix = reprobeBatchId
+      ? `?reprobe_batch_id=${encodeURIComponent(reprobeBatchId)}`
+      : '';
+    return request<PublishCampaignComparisonResponse>(
+      `/api/v1/geo/projects/${projectId}/monitor/publish-loops/${loopId}/comparison${suffix}`
+    );
+  },
   listQuestions: (projectId: string) =>
     request<GeoQuestionItem[]>(`/api/v1/geo/projects/${projectId}/monitor/questions`),
   getQuestionFacets: (projectId: string) =>

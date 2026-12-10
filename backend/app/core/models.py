@@ -465,3 +465,83 @@ class GeoPublication(Base):
     published_url: Mapped[str] = mapped_column(String(500), nullable=False)
     recorded_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+# ---------------------------------------------------------------------------
+# Publish Verification, Lightweight Site Audit & Post-Publish Reprobe (Batch 2)
+# ---------------------------------------------------------------------------
+
+
+class GeoPublishCampaign(Base):
+    __tablename__ = "geo_publish_campaigns"
+    __table_args__ = (
+        Index("ix_geo_publish_campaigns_org_project", "org_id", "project_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("plp"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False)
+    publication_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("geo_publications.id"), nullable=True
+    )
+    draft_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    revision_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    channel: Mapped[str] = mapped_column(String(32), nullable=False, default="official_web")
+    published_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    target_question_ids: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    target_platforms: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    baseline_analysis_version: Mapped[str] = mapped_column(String(32), nullable=False, default="rules_v2")
+    baseline_window_days: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
+    baseline_cutoff_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    baseline_snapshot: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    latest_audit_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    reprobe_batch_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("geo_monitor_batches.id"), nullable=True
+    )
+    reprobe_batch_ids: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class GeoSiteAudit(Base):
+    __tablename__ = "geo_site_audits"
+    __table_args__ = (
+        Index("ix_geo_site_audits_org_campaign", "org_id", "campaign_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("aud"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False)
+    campaign_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("geo_publish_campaigns.id"), nullable=True
+    )
+    target_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    final_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    content_type: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    page_accessible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # ok | http_error | login_wall | anti_bot | empty_shell | blocked_ssrf | network_error
+    page_access_status: Mapped[str] = mapped_column(String(32), nullable=False, default="network_error")
+    page_access_detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    content_published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    jsonld_found: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    jsonld_valid: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    jsonld_types: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    jsonld_matches_facts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    llms_txt_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    # valid | missing | invalid_html | empty | error
+    llms_txt_status: Mapped[str] = mapped_column(String(32), nullable=False, default="missing")
+    llms_txt_detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # checked | missing | error
+    robots_txt_status: Mapped[str] = mapped_column(String(32), nullable=False, default="missing")
+    robots_rules: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    editorial_suggestions: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
+    checks: Mapped[list[dict]] = mapped_column(JSONType, nullable=False, default=list)
+    audited_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
