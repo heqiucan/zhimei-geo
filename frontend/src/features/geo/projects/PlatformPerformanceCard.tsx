@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import { Filter, HelpCircle } from 'lucide-react';
-import type { GeoObservationItem } from '../../../api/types';
+import type { GeoObservationItem, MonitorOverviewPlatformMetric } from '../../../api/types';
 
 interface PlatformPerformanceCardProps {
   observations: GeoObservationItem[];
+  platformMetrics?: MonitorOverviewPlatformMetric[];
   platforms: string[];
   selectedPlatform: string;
   onChangePlatform: (platform: string) => void;
@@ -29,11 +30,17 @@ const SHORT_PLATFORM_LABEL: Record<string, string> = {
   豆包: '豆包',
   kimi: 'Kimi',
   Kimi: 'Kimi',
-  qwen: '通义千问',
+  qwen: '千问',
+  千问: '千问',
+  通义千问: '千问',
+  yuanbao: '元宝',
+  元宝: '元宝',
+  腾讯元宝: '元宝',
 };
 
 export default function PlatformPerformanceCard({
   observations,
+  platformMetrics,
   platforms,
   selectedPlatform,
   onChangePlatform,
@@ -51,7 +58,25 @@ export default function PlatformPerformanceCard({
 
   const barItems = useMemo<PlatformBarItem[]>(() => {
     const targetPlatforms = platforms.filter((p) => p !== '全平台');
-    const list = targetPlatforms.length > 0 ? targetPlatforms : ['DeepSeek', '智谱清言', '豆包', 'Kimi'];
+    const list =
+      targetPlatforms.length > 0
+        ? targetPlatforms
+        : ['DeepSeek', '智谱清言', '豆包', 'Kimi', '千问', '元宝'];
+    if (platformMetrics && platformMetrics.length > 0) {
+      const byName = new Map(platformMetrics.map((m) => [m.platform, m]));
+      return list.slice(0, 6).map((plat) => {
+        const m = byName.get(plat);
+        if (!m || m.snapshot_pair_count === 0) {
+          return { name: plat, validCount: 0, mentionRate: null, citeRate: null };
+        }
+        return {
+          name: plat,
+          validCount: m.snapshot_pair_count,
+          mentionRate: m.mention_rate,
+          citeRate: m.citation_rate,
+        };
+      });
+    }
     return list.slice(0, 6).map((plat) => {
       const subset = validObs.filter((o) => o.platform === plat);
       if (subset.length === 0) {
@@ -66,7 +91,7 @@ export default function PlatformPerformanceCard({
         citeRate: Number(((cHits / subset.length) * 100).toFixed(1)),
       };
     });
-  }, [platforms, validObs]);
+  }, [platforms, platformMetrics, validObs]);
 
   const topPlatformName = useMemo(() => {
     if (selectedPlatform !== '全平台') return selectedPlatform;

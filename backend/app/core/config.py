@@ -51,6 +51,14 @@ class Settings(BaseSettings):
     kimi_base_url: str = "https://api.moonshot.cn/v1"
     kimi_model: str = "moonshot-v1-8k"
     kimi_web_search_enabled: bool = True
+    qwen_api_key: str = ""
+    qwen_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    qwen_model: str = "qwen-plus"
+    qwen_web_search_enabled: bool = True
+    yuanbao_api_key: str = ""
+    yuanbao_base_url: str = "https://api.hunyuan.cloud.tencent.com/v1"
+    yuanbao_model: str = "hunyuan-turbos-latest"
+    yuanbao_web_search_enabled: bool = True
 
     alert_webhook_url: str = ""
 

@@ -15,6 +15,7 @@ import ProbeLaunchModal, {
   type ActiveFilterSnapshot,
   type ProbeScopePreset,
 } from './ProbeLaunchModal';
+import PublishLoopPanel from './PublishLoopPanel';
 import QuestionBankWorkspace from './QuestionBankWorkspace';
 import QuestionIntakeModal, { type IntakeMode } from './QuestionIntakeModal';
 import SchedulePanel from './SchedulePanel';
@@ -40,6 +41,7 @@ export default function MonitorPage({
   const [activeBatch, setActiveBatch] = useState<GeoBatchItem | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [knownServiceLines, setKnownServiceLines] = useState<string[]>([]);
+  const [scheduleSubTab, setScheduleSubTab] = useState<'plans' | 'publish_loop'>('plans');
 
   // Cross-section focus state
   const [focusQuestionId, setFocusQuestionId] = useState('');
@@ -279,21 +281,63 @@ export default function MonitorPage({
         />
       )}
 
-      {/* Section 3: Scheduled Monitoring Plans */}
+      {/* Section 3: Scheduled Monitoring Plans + Publish Verification & Reprobe Loop */}
       {section === 'schedules' && (
-        <SchedulePanel
-          project={project}
-          platforms={platforms}
-          onQuotaChanged={() => {
-            onQuotaChanged();
-            setRefreshToken((n) => n + 1);
-          }}
-          onOpenBatchEvidence={(bid) => {
-            setFocusBatchId(bid);
-            setFocusQuestionId('');
-            onNavigate('monitor_evidence');
-          }}
-        />
+        <div className="stack">
+          <div className="ga-scope">
+            <div className="ga-segmented" role="tablist" aria-label="巡检与发布复测视图切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scheduleSubTab === 'plans'}
+                className={`ga-seg-btn ${scheduleSubTab === 'plans' ? 'active' : ''}`}
+                onClick={() => setScheduleSubTab('plans')}
+              >
+                智能巡检调度
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scheduleSubTab === 'publish_loop'}
+                className={`ga-seg-btn ${scheduleSubTab === 'publish_loop' ? 'active' : ''}`}
+                onClick={() => setScheduleSubTab('publish_loop')}
+              >
+                发布验收与复测闭环
+              </button>
+            </div>
+          </div>
+
+          {scheduleSubTab === 'plans' ? (
+            <SchedulePanel
+              project={project}
+              platforms={platforms}
+              onQuotaChanged={() => {
+                onQuotaChanged();
+                setRefreshToken((n) => n + 1);
+              }}
+              onOpenBatchEvidence={(bid) => {
+                setFocusBatchId(bid);
+                setFocusQuestionId('');
+                onNavigate('monitor_evidence');
+              }}
+            />
+          ) : (
+            <PublishLoopPanel
+              project={project}
+              platforms={platforms}
+              refreshToken={refreshToken}
+              onReprobeLaunched={(batch) => {
+                setActiveBatch(batch);
+                void loadShellMeta();
+              }}
+              onOpenBatchEvidence={(bid) => {
+                setFocusBatchId(bid);
+                setFocusQuestionId('');
+                onNavigate('monitor_evidence');
+              }}
+            />
+          )}
+        </div>
       )}
 
       {/* Unified 3-Step Intake Governance Modal */}
@@ -333,7 +377,7 @@ export default function MonitorPage({
       {showManualImport && (
         <ModalDialog
           title="导入 C 端 App 真实回答快照"
-          subtitle="将豆包 / Kimi / DeepSeek / 智谱 App 实测回答粘贴落库，自动解析推荐顺位、官网引用与 P0 事实冲突"
+          subtitle="将豆包 / Kimi / DeepSeek / 智谱 / 千问 / 元宝 App 实测回答粘贴落库，自动解析推荐顺位、官网引用与 P0 事实冲突"
           onClose={() => setShowManualImport(false)}
         >
           <form className="stack" onSubmit={handleSubmitManualImport}>
@@ -365,6 +409,8 @@ export default function MonitorPage({
                 <option value="DeepSeek">DeepSeek</option>
                 <option value="智谱清言">智谱清言</option>
                 <option value="Kimi">Kimi</option>
+                <option value="千问">千问</option>
+                <option value="元宝">元宝</option>
               </select>
             </div>
             <div className="field">

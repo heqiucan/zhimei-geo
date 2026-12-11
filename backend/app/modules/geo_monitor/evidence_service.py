@@ -22,7 +22,7 @@ from backend.app.modules.geo_monitor.schemas import (
     QuestionHistoryResponse,
 )
 
-CORE_PLATFORMS = ("DeepSeek", "智谱清言", "豆包", "Kimi")
+CORE_PLATFORMS = ("DeepSeek", "智谱清言", "豆包", "Kimi", "千问", "元宝")
 
 
 def _get_project(db: Session, current: CurrentUser, project_id: str) -> GeoProject:

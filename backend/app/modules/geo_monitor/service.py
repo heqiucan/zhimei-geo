@@ -22,6 +22,7 @@ from backend.app.infra.probes.providers import available_probe_platforms, run_pl
 from backend.app.modules.geo_monitor.alerts import mask_webhook_url, validate_webhook_url
 from backend.app.modules.geo_monitor.fact_check import build_fast_fact_reviewer, load_approved_project_facts
 from backend.app.modules.geo_monitor.importer import parse_and_classify_import
+from backend.app.modules.geo_monitor.job_queue import cancel_batch_jobs, enqueue_batch_jobs
 from backend.app.modules.geo_monitor.normalizer import analyze_question_text
 from backend.app.modules.geo_monitor.question_service import serialize_question as _serialize_question
 from backend.app.modules.geo_monitor.scheduler import (
@@ -54,8 +55,14 @@ PLATFORM_NAME_TO_ID = {
     "智谱清言": "zhipu",
     "豆包": "doubao",
     "Kimi": "kimi",
+    "千问": "qwen",
+    "通义千问": "qwen",
+    "元宝": "yuanbao",
+    "腾讯元宝": "yuanbao",
+    "混元": "yuanbao",
+    "腾讯混元": "yuanbao",
 }
-SUPPORTED_PLATFORM_IDS = {"deepseek", "zhipu", "doubao", "kimi"}
+SUPPORTED_PLATFORM_IDS = {"deepseek", "zhipu", "doubao", "kimi", "qwen", "yuanbao"}
 
 
 def _normalize_platforms(raw_platforms: list[str]) -> list[str]:
@@ -70,6 +77,10 @@ def _normalize_platforms(raw_platforms: list[str]) -> list[str]:
             pid = "kimi"
         elif pid == "deepseek-chat":
             pid = "deepseek"
+        elif pid == "dashscope":
+            pid = "qwen"
+        elif pid == "hunyuan":
+            pid = "yuanbao"
         if pid not in SUPPORTED_PLATFORM_IDS:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -557,6 +568,20 @@ def enqueue_online_batch_async(
     )
     db.add(batch)
     db.flush()
+    enqueue_batch_jobs(
+        db,
+        batch=batch,
+        jobs=[
+            {
+                "question_id": q.id,
+                "question_text": q.text,
+                "city": q.city or project.city or "",
+                "platform_id": str(pid),
+            }
+            for q in questions
+            for pid in platforms
+        ],
+    )
     record_audit(
         db,
         org_id=current.org_id,
@@ -591,6 +616,7 @@ def cancel_batch(db: Session, current: CurrentUser, project_id: str, batch_id: s
 
     previous_status = batch.status
     get_monitor_runtime().request_cancel(batch.id)
+    cancel_batch_jobs(db, batch_id=batch.id)
     if batch.status == "queued":
         batch.status = "cancelled"
         batch.finished_at = utc_now()
@@ -755,6 +781,7 @@ def enqueue_batch_retry_failed(
 
     batch.status = "queued"
     batch.finished_at = None
+    enqueue_batch_jobs(db, batch=batch, jobs=retry_jobs)
     if batch.schedule_id:
         sched = db.get(GeoMonitorSchedule, batch.schedule_id)
         if sched and sched.last_batch_id == batch.id:
@@ -977,7 +1004,16 @@ def import_manual_observation(
         risk_level=parsed["risk_level"],
         inaccurate_flag=parsed["inaccurate_flag"],
         inaccurate_reason=parsed["inaccurate_reason"],
-        raw_payload={"source": "manual_app_import", "fact_check": parsed.get("fact_check", {})},
+        raw_payload={
+            "source": "manual_app_import",
+            "analysis_version": parsed.get("analysis_version", "rules_v2"),
+            "mention_status": parsed.get("mention_status", "not_mentioned"),
+            "mention_evidence": parsed.get("mention_evidence", []),
+            "provider_cited": bool(parsed.get("provider_cited", False)),
+            "inline_url_cited": bool(parsed.get("inline_url_cited", False)),
+            "provider_citation_urls": [u.strip() for u in (payload.citation_urls or []) if u and u.strip()],
+            "fact_check": parsed.get("fact_check", {}),
+        },
     )
     db.add(obs)
     db.flush()

@@ -707,7 +707,11 @@ def test_question_history_trend_and_overview_multidim_drilldown(client, seeded_o
     assert d7["question_count"] == 1
     assert d7["valid_sample_count"] == 4  # excludes 45d-ago obs and excludes failed Doubao
     assert d7["failed_sample_count"] == 1
-    assert d7["mention_rate"] == 75.0  # 3 / 4
+    # Snapshot cross-section deduplicates to latest valid obs per (question_id, platform):
+    # Round 2 has both DeepSeek (rank=1) & 智谱清言 (rank=2) mentioned -> 2/2 = 100.0%
+    assert d7["snapshot_pair_count"] == 2
+    assert d7["mention_rate"] == 100.0
+    assert d7["avg_brand_rank"] == 1.5
     assert d7["p0_count"] == 0
 
     ov_90 = client.get(

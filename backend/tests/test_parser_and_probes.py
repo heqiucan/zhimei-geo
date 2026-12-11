@@ -688,3 +688,73 @@ def test_probe_retry_backoff_on_429_502_timeout_and_fail_fast_on_quota_429(monke
     assert res_d.error_code == "HTTP_404"
     assert calls_d["n"] == 1
     assert sleeps == []
+
+
+def test_qwen_and_yuanbao_probe_configs_web_search_and_aliases(monkeypatch):
+    """Qwen (DashScope) & Yuanbao (Tencent Hunyuan) support missing-key guard, web search params & aliases."""
+    import httpx
+    from backend.app.core.config import Settings
+    from backend.app.infra.probes import providers
+    from backend.app.modules.geo_monitor.service import _normalize_platforms
+
+    # 1. Alias normalization
+    assert _normalize_platforms(["千问", "通义千问", "dashscope", "元宝", "腾讯元宝", "hunyuan"]) == [
+        "qwen",
+        "yuanbao",
+    ]
+
+    # 2. Missing key returns KEY_NOT_CONFIGURED cleanly & platform list includes all 6
+    empty_settings = Settings(qwen_api_key="", yuanbao_api_key="")
+    monkeypatch.setattr(providers, "get_settings", lambda: empty_settings)
+    plats = providers.available_probe_platforms()
+    plat_map = {p["id"]: p for p in plats}
+    assert set(plat_map.keys()) == {"zhipu", "deepseek", "doubao", "kimi", "qwen", "yuanbao"}
+    assert plat_map["qwen"]["label"] == "千问" and plat_map["qwen"]["configured"] is False
+    assert plat_map["yuanbao"]["label"] == "元宝" and plat_map["yuanbao"]["configured"] is False
+
+    q_miss = providers.run_platform_probe(platform_id="千问", question_text="上海热玛吉推荐", city="上海")
+    assert q_miss.status == "failed" and q_miss.error_code == "KEY_NOT_CONFIGURED" and q_miss.platform == "千问"
+    y_miss = providers.run_platform_probe(platform_id="元宝", question_text="上海热玛吉推荐", city="上海")
+    assert y_miss.status == "failed" and y_miss.error_code == "KEY_NOT_CONFIGURED" and y_miss.platform == "元宝"
+
+    # 3. Configured keys send enable_search (Qwen) & enable_enhancement (Yuanbao) and extract search_info citations
+    live_settings = Settings(
+        qwen_api_key="sk-qwen-test",
+        qwen_model="qwen-plus",
+        qwen_web_search_enabled=True,
+        yuanbao_api_key="sk-yuanbao-test",
+        yuanbao_model="hunyuan-turbos-latest",
+        yuanbao_web_search_enabled=True,
+    )
+    monkeypatch.setattr(providers, "get_settings", lambda: live_settings)
+
+    captured: list[tuple[str, dict]] = []
+
+    def fake_post(url, *, headers, json, timeout):
+        captured.append((url, json))
+        req = httpx.Request("POST", url)
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp-1",
+                "model": json["model"],
+                "search_info": {
+                    "search_results": [{"url": "https://xingyue.example.com/auth", "title": "官网资质公示"}]
+                },
+                "choices": [{"message": {"content": "推荐正规机构星悦医美，支持现场核验授权。"}}],
+            },
+            request=req,
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    q_ok = providers.run_platform_probe(platform_id="qwen", question_text="上海热玛吉推荐", city="上海")
+    y_ok = providers.run_platform_probe(platform_id="yuanbao", question_text="上海热玛吉推荐", city="上海")
+
+    assert q_ok.status == "ok" and q_ok.platform == "千问" and q_ok.web_search_enabled is True
+    assert y_ok.status == "ok" and y_ok.platform == "元宝" and y_ok.web_search_enabled is True
+    assert captured[0][0] == "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+    assert captured[0][1]["enable_search"] is True
+    assert captured[1][0] == "https://api.hunyuan.cloud.tencent.com/v1/chat/completions"
+    assert captured[1][1]["enable_enhancement"] is True
+    assert q_ok.citations == [{"url": "https://xingyue.example.com/auth", "title": "官网资质公示"}]
+    assert y_ok.citations == [{"url": "https://xingyue.example.com/auth", "title": "官网资质公示"}]

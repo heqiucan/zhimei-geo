@@ -24,7 +24,8 @@ const PLATFORM_LABELS: Record<string, string> = {
   doubao: '豆包',
   kimi: 'Kimi',
   zhipu: '智谱清言',
-  qwen: '通义千问',
+  qwen: '千问',
+  yuanbao: '元宝',
 };
 
 function formatDateTime(iso: string): string {

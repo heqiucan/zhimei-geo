@@ -7,15 +7,30 @@ from sqlalchemy.orm import Session
 from backend.app.core.database import get_db
 from backend.app.core.security import CurrentUser, get_current_user, require_roles
 from backend.app.modules.geo_monitor import (
+    citation_gap_service,
+    crawler_log_service,
     evidence_service,
+    job_queue,
     overview_service,
+    publish_loop_service,
     question_service,
+    reanalyze_service,
     schedule_dashboard,
     service,
 )
 from backend.app.modules.geo_monitor.schemas import (
+    AnalysisRunSummary,
     BatchItem,
     BatchRetryResponse,
+    CitationGapAnalyzeRequest,
+    CitationGapCandidateItem,
+    CitationGapItem,
+    CrawlerLogImportRequest,
+    CrawlerLogImportResponse,
+    CrawlerLogSummaryResponse,
+    CrawlerRuleItem,
+    DisambiguationRulesPayload,
+    DisambiguationRulesResponse,
     EstimateCostRequest,
     EstimateCostResponse,
     EvidenceMatrixResponse,
@@ -25,9 +40,16 @@ from backend.app.modules.geo_monitor.schemas import (
     IntakePreviewResponse,
     ManualObservationCreateRequest,
     MonitorOverviewResponse,
+    ObservationAnalysisItem,
+    ObservationAnalysisReviewRequest,
     ObservationItem,
     ObservationsPagedResponse,
     OnlineBatchCreateRequest,
+    PublishCampaignComparisonResponse,
+    PublishCampaignCreateRequest,
+    PublishCampaignItem,
+    PublishCampaignReprobeResponse,
+    PublicationRefItem,
     QuestionBatchActionRequest,
     QuestionBatchActionResponse,
     QuestionBatchCreateRequest,
@@ -40,11 +62,17 @@ from backend.app.modules.geo_monitor.schemas import (
     QuestionPagedResponse,
     QuestionRowItem,
     QuestionUpdateRequest,
+    QueueStatusResponse,
+    ReanalyzeRequest,
+    ReanalyzeResponse,
     ScheduleCreateRequest,
     ScheduleDashboardResponse,
     ScheduleItem,
     ScheduleRunResponse,
     ScheduleUpdateRequest,
+    SiteAuditItem,
+    SitemapCoverageRequest,
+    SitemapCoverageResponse,
 )
 
 router = APIRouter(prefix="/api/v1/geo/projects/{project_id}/monitor", tags=["geo-monitor"])
@@ -67,6 +95,8 @@ def monitor_overview(
     intent: str | None = Query(default=None),
     platform: str | None = Query(default=None),
     pool: str | None = Query(default=None),
+    analysis_version: str | None = Query(default=None),
+    reanalyze_run_id: str | None = Query(default=None),
     current: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MonitorOverviewResponse:
@@ -84,6 +114,8 @@ def monitor_overview(
         intent=intent,
         platform=platform,
         pool=pool,
+        analysis_version=analysis_version,
+        reanalyze_run_id=reanalyze_run_id,
     )
 
 
@@ -611,3 +643,282 @@ def retry_observation(
     db: Session = Depends(get_db),
 ) -> ObservationItem:
     return service.retry_failed_observation(db, current, project_id, observation_id)
+
+
+# ---------------------------------------------------------------------------
+# Brand Disambiguation Rules, Immutable Offline Reanalysis & Human Review
+# ---------------------------------------------------------------------------
+
+
+@router.get("/disambiguation-rules", response_model=DisambiguationRulesResponse)
+def get_disambiguation_rules(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DisambiguationRulesResponse:
+    return reanalyze_service.get_disambiguation_rules(db, current, project_id)
+
+
+@router.put("/disambiguation-rules", response_model=DisambiguationRulesResponse)
+def update_disambiguation_rules(
+    project_id: str,
+    payload: DisambiguationRulesPayload,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> DisambiguationRulesResponse:
+    return reanalyze_service.update_disambiguation_rules(db, current, project_id, payload)
+
+
+@router.post("/reanalyze", response_model=ReanalyzeResponse, status_code=status.HTTP_201_CREATED)
+def reanalyze_observations(
+    project_id: str,
+    payload: ReanalyzeRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator", "compliance_reviewer")),
+    db: Session = Depends(get_db),
+) -> ReanalyzeResponse:
+    return reanalyze_service.reanalyze_project_observations(db, current, project_id, payload)
+
+
+@router.get("/analyses/runs", response_model=list[AnalysisRunSummary])
+def list_analysis_runs(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[AnalysisRunSummary]:
+    return reanalyze_service.list_analysis_runs(db, current, project_id)
+
+
+@router.get("/analyses", response_model=list[ObservationAnalysisItem])
+def list_observation_analyses(
+    project_id: str,
+    run_id: str | None = Query(default=None),
+    mention_status: str | None = Query(default=None),
+    pending_only: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ObservationAnalysisItem]:
+    return reanalyze_service.list_observation_analyses(
+        db,
+        current,
+        project_id,
+        run_id=run_id,
+        mention_status=mention_status,
+        pending_only=pending_only,
+        limit=limit,
+    )
+
+
+@router.patch("/analyses/{analysis_id}/review", response_model=ObservationAnalysisItem)
+def review_observation_analysis(
+    project_id: str,
+    analysis_id: str,
+    payload: ObservationAnalysisReviewRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator", "compliance_reviewer")),
+    db: Session = Depends(get_db),
+) -> ObservationAnalysisItem:
+    return reanalyze_service.review_observation_analysis(db, current, project_id, analysis_id, payload)
+
+
+# ---------------------------------------------------------------------------
+# Publish Verification, Lightweight Site Audit & Post-Publish Reprobe (Batch 2)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/publish-loops/publications", response_model=list[PublicationRefItem])
+def list_publish_loop_publications(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[PublicationRefItem]:
+    return publish_loop_service.list_project_publications_ref(db, current, project_id)
+
+
+@router.get("/publish-loops", response_model=list[PublishCampaignItem])
+def list_publish_loops(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[PublishCampaignItem]:
+    return publish_loop_service.list_publish_campaigns(db, current, project_id)
+
+
+@router.post("/publish-loops", response_model=PublishCampaignItem, status_code=status.HTTP_201_CREATED)
+def create_publish_loop(
+    project_id: str,
+    payload: PublishCampaignCreateRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> PublishCampaignItem:
+    return publish_loop_service.create_publish_campaign(db, current, project_id, payload)
+
+
+@router.post("/publish-loops/{loop_id}/audit", response_model=SiteAuditItem, status_code=status.HTTP_201_CREATED)
+def audit_publish_loop(
+    project_id: str,
+    loop_id: str,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator", "compliance_reviewer")),
+    db: Session = Depends(get_db),
+) -> SiteAuditItem:
+    return publish_loop_service.trigger_publish_site_audit(db, current, project_id, loop_id)
+
+
+@router.post("/publish-loops/{loop_id}/reprobe", response_model=PublishCampaignReprobeResponse, status_code=status.HTTP_201_CREATED)
+def reprobe_publish_loop(
+    project_id: str,
+    loop_id: str,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> PublishCampaignReprobeResponse:
+    return publish_loop_service.trigger_publish_reprobe(db, current, project_id, loop_id)
+
+
+@router.get("/publish-loops/{loop_id}/comparison", response_model=PublishCampaignComparisonResponse)
+def get_publish_loop_comparison(
+    project_id: str,
+    loop_id: str,
+    reprobe_batch_id: str | None = Query(default=None),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PublishCampaignComparisonResponse:
+    return publish_loop_service.get_publish_comparison(
+        db, current, project_id, loop_id, reprobe_batch_id=reprobe_batch_id
+    )
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL Persistent Probe Queue Observability (Batch 3 - Module 1)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/queue/status", response_model=QueueStatusResponse)
+def get_probe_queue_status(
+    project_id: str,
+    limit: int = Query(default=20, ge=1, le=100),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> QueueStatusResponse:
+    return job_queue.get_project_queue_status(db, current, project_id, limit=limit)
+
+
+# ---------------------------------------------------------------------------
+# Cited External Content & Evidence Gap Analysis (Batch 3 - Module 2)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/citation-gaps/candidates", response_model=list[CitationGapCandidateItem])
+def list_citation_gap_candidates(
+    project_id: str,
+    days: int = Query(default=30, ge=1, le=365),
+    limit: int = Query(default=30, ge=1, le=100),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[CitationGapCandidateItem]:
+    return citation_gap_service.list_cited_external_candidates(
+        db, current, project_id, days=days, limit=limit
+    )
+
+
+@router.post("/citation-gaps/analyze", response_model=CitationGapItem, status_code=status.HTTP_201_CREATED)
+def analyze_citation_gap(
+    project_id: str,
+    payload: CitationGapAnalyzeRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator", "compliance_reviewer")),
+    db: Session = Depends(get_db),
+) -> CitationGapItem:
+    return citation_gap_service.analyze_cited_url_gap(db, current, project_id, payload)
+
+
+@router.get("/citation-gaps", response_model=list[CitationGapItem])
+def list_citation_gaps(
+    project_id: str,
+    question_id: str | None = Query(default=None),
+    recommended_action: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=100),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[CitationGapItem]:
+    return citation_gap_service.list_citation_gap_analyses(
+        db,
+        current,
+        project_id,
+        question_id=question_id,
+        recommended_action=recommended_action,
+        limit=limit,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Website Crawler Log Ingestion & Sitemap Coverage (Batch 3 - Module 3)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/crawler-logs/rules", response_model=list[CrawlerRuleItem])
+def list_crawler_rules(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+) -> list[CrawlerRuleItem]:
+    if not current.can_access_project(project_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到对应 GEO 项目。")
+    return crawler_log_service.list_crawler_rules()
+
+
+@router.post("/crawler-logs/import", response_model=CrawlerLogImportResponse, status_code=status.HTTP_201_CREATED)
+def import_crawler_logs(
+    project_id: str,
+    payload: CrawlerLogImportRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> CrawlerLogImportResponse:
+    return crawler_log_service.import_crawler_logs(
+        db,
+        current,
+        project_id,
+        raw_text=payload.raw_text,
+        source_format=payload.source_format,
+        filename=payload.filename,
+    )
+
+
+@router.post("/crawler-logs/import-file", response_model=CrawlerLogImportResponse, status_code=status.HTTP_201_CREATED)
+async def import_crawler_logs_file(
+    project_id: str,
+    file: UploadFile = File(...),
+    source_format: str = Form(default="auto"),
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> CrawlerLogImportResponse:
+    raw_bytes = await file.read(crawler_log_service.MAX_LOG_BYTES + 1)
+    if len(raw_bytes) > crawler_log_service.MAX_LOG_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="单次上传日志文件不能超过 5MB。",
+        )
+    text = raw_bytes.decode("utf-8", errors="replace")
+    return crawler_log_service.import_crawler_logs(
+        db,
+        current,
+        project_id,
+        raw_text=text,
+        source_format=source_format,
+        filename=file.filename or "upload.log",
+    )
+
+
+@router.get("/crawler-logs/summary", response_model=CrawlerLogSummaryResponse)
+def get_crawler_log_summary(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CrawlerLogSummaryResponse:
+    return crawler_log_service.get_crawler_log_summary(db, current, project_id)
+
+
+@router.post("/crawler-logs/sitemap-coverage", response_model=SitemapCoverageResponse)
+def analyze_sitemap_coverage(
+    project_id: str,
+    payload: SitemapCoverageRequest,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SitemapCoverageResponse:
+    return crawler_log_service.analyze_sitemap_coverage(db, current, project_id, payload)

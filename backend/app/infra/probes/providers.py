@@ -36,12 +36,13 @@ PLATFORM_LABELS = {
     "zhipu": "智谱清言",
     "doubao": "豆包",
     "kimi": "Kimi",
+    "qwen": "千问",
+    "yuanbao": "元宝",
 }
 
 GEO_PROBE_SYSTEM_PROMPT = (
     "你是一名客观、中立的中文消费与医疗信息助手。"
-    "请直接回答用户的中文提问；如有可靠公开来源，请在回答末尾列出参考网址（完整 https:// 链接）。"
-    "不要编造不存在的资质或链接。"
+    "请基于真实公开信息直接、客观回答用户的中文提问，不要编造不存在的机构资质、医生履历或网址。"
 )
 
 
@@ -61,7 +62,15 @@ def _extract_provider_citations(payload: dict) -> list[dict]:
         if isinstance(ref, dict) and ref.get("link"):
             _add(str(ref["link"]), str(ref.get("title") or ""))
 
-    # 2. Volcengine Ark / Moonshot / OpenAI-compatible references or search_results arrays
+    # 2. Volcengine Ark / Moonshot / Qwen / Hunyuan references or search_results arrays
+    search_info = payload.get("search_info")
+    if isinstance(search_info, dict):
+        for ref in search_info.get("search_results") or []:
+            if isinstance(ref, dict):
+                url = ref.get("url") or ref.get("link") or ref.get("site_url") or ""
+                if url:
+                    _add(str(url), str(ref.get("title") or ref.get("name") or ""))
+
     for key in ("references", "search_results", "citations"):
         for ref in payload.get(key) or []:
             if isinstance(ref, str):
@@ -186,7 +195,8 @@ def _openai_compatible_probe(
             answer_text=f"未配置 {label} API Key，请在 .env 中配置后重试。",
         )
 
-    user_prompt = f"（所在城市参考：{city}）{question_text}" if city and city not in question_text else question_text
+    # Keep original user question unmodified (P0-10: no city prompt injection); store city as metadata only.
+    user_prompt = question_text
     messages: list[dict] = [
         {"role": "system", "content": GEO_PROBE_SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt},
@@ -293,6 +303,8 @@ def _openai_compatible_probe(
                     "id": payload.get("id"),
                     "model": payload.get("model"),
                     "usage": payload.get("usage"),
+                    "provider_citation_urls": [c["url"] for c in collected_citations if isinstance(c, dict) and c.get("url")],
+                    **({"question_city_meta": city} if city else {}),
                     **({"retries": total_retries} if total_retries > 0 else {}),
                 },
             )
@@ -385,6 +397,32 @@ def run_platform_probe(*, platform_id: str, question_text: str, city: str = "") 
             web_search_enabled=kimi_ws,
             support_builtin_tool_loop=kimi_ws,
         )
+    if pid in ("qwen", "千问", "通义千问", "dashscope"):
+        qwen_model = (settings.qwen_model or "").strip() or "qwen-plus"
+        qwen_ws = bool(settings.qwen_web_search_enabled)
+        return _openai_compatible_probe(
+            platform_id="qwen",
+            api_key=settings.qwen_api_key,
+            base_url=settings.qwen_base_url,
+            model=qwen_model,
+            question_text=question_text,
+            city=city,
+            extra_body={"enable_search": True} if qwen_ws else None,
+            web_search_enabled=qwen_ws,
+        )
+    if pid in ("yuanbao", "元宝", "腾讯元宝", "hunyuan", "混元", "腾讯混元"):
+        yuanbao_model = (settings.yuanbao_model or "").strip() or "hunyuan-turbos-latest"
+        yuanbao_ws = bool(settings.yuanbao_web_search_enabled)
+        return _openai_compatible_probe(
+            platform_id="yuanbao",
+            api_key=settings.yuanbao_api_key,
+            base_url=settings.yuanbao_base_url,
+            model=yuanbao_model,
+            question_text=question_text,
+            city=city,
+            extra_body={"enable_enhancement": True} if yuanbao_ws else None,
+            web_search_enabled=yuanbao_ws,
+        )
     return ProbeResult(
         platform=platform_id,
         capture_mode="api_auto",
@@ -424,5 +462,19 @@ def available_probe_platforms() -> list[dict]:
             "configured": bool(settings.kimi_api_key),
             "web_search": bool(settings.kimi_web_search_enabled),
             "model": (settings.kimi_model or "").strip() or "moonshot-v1-8k",
+        },
+        {
+            "id": "qwen",
+            "label": "千问",
+            "configured": bool(settings.qwen_api_key),
+            "web_search": bool(settings.qwen_web_search_enabled),
+            "model": (settings.qwen_model or "").strip() or "qwen-plus",
+        },
+        {
+            "id": "yuanbao",
+            "label": "元宝",
+            "configured": bool(settings.yuanbao_api_key),
+            "web_search": bool(settings.yuanbao_web_search_enabled),
+            "model": (settings.yuanbao_model or "").strip() or "hunyuan-turbos-latest",
         },
     ]
