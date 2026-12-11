@@ -633,3 +633,56 @@ class GeoCitationGapAnalysis(Base):
     research_disclaimer: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+# ---------------------------------------------------------------------------
+# Website Crawler Log Ingestion & Crawl Coverage (Batch 3 - Module 3)
+# ---------------------------------------------------------------------------
+
+
+class GeoCrawlerLogBatch(Base):
+    __tablename__ = "geo_crawler_log_batches"
+    __table_args__ = (
+        Index("ix_geo_crawler_log_batches_org_proj", "org_id", "project_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("clb"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False)
+    # nginx_combined | jsonl | csv | auto
+    source_format: Mapped[str] = mapped_column(String(32), nullable=False, default="nginx_combined")
+    filename: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    rule_catalog_version: Mapped[str] = mapped_column(String(48), nullable=False, default="crawler_rules_2026_12_10")
+    window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    window_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    total_lines: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    matched_bot_events: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    ignored_lines: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    imported_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("sys_users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class GeoCrawlerEvent(Base):
+    __tablename__ = "geo_crawler_events"
+    __table_args__ = (
+        Index("ix_geo_crawler_events_org_proj_path", "org_id", "project_id", "requested_path"),
+        Index("ix_geo_crawler_events_org_proj_bot", "org_id", "project_id", "bot_id", "event_time"),
+        Index("ix_geo_crawler_events_batch", "batch_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: new_id("cev"))
+    org_id: Mapped[str] = mapped_column(String(36), ForeignKey("sys_organizations.id"), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_projects.id"), nullable=False)
+    batch_id: Mapped[str] = mapped_column(String(36), ForeignKey("geo_crawler_log_batches.id"), nullable=False)
+    # Normalized path without query string or visitor IP (privacy-safe)
+    requested_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    http_status: Mapped[int] = mapped_column(Integer, nullable=False, default=200)
+    bot_id: Mapped[str] = mapped_column(String(48), nullable=False)
+    bot_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    bot_vendor: Mapped[str] = mapped_column(String(80), nullable=False)
+    # ai_search | ai_training | traditional_search
+    bot_category: Mapped[str] = mapped_column(String(32), nullable=False, default="ai_search")
+    match_confidence: Mapped[str] = mapped_column(String(32), nullable=False, default="exact_ua_token")
+    user_agent_excerpt: Mapped[str] = mapped_column(String(240), nullable=False, default="")
+    event_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)

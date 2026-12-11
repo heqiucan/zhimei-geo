@@ -39,6 +39,7 @@ from backend.app.infra.probes.parser import (
     analyze_answer,
 )
 from backend.app.infra.probes.providers import PLATFORM_LABELS
+from backend.app.modules.geo_monitor.crawler_log_service import summarize_path_crawl_evidence
 from backend.app.modules.geo_monitor.job_queue import enqueue_batch_jobs
 from backend.app.modules.geo_monitor.scheduler import get_monitor_runtime
 from backend.app.modules.geo_monitor.schemas import (
@@ -394,11 +395,18 @@ def _serialize_campaign(
         target_url_hits = agg["target_url_cited_count"]
         official_domain_hits = agg["official_domain_cited_count"]
 
+    crawl_evidence = summarize_path_crawl_evidence(
+        db,
+        org_id=project.org_id,
+        project_id=project.id,
+        target_url=campaign.published_url,
+    )
     stages = build_four_stage_status(
         latest_audit=latest_audit,
         reprobe_batch_status=reprobe_batch.status if reprobe_batch else None,
         target_url_cited_count=target_url_hits,
         official_domain_cited_count=official_domain_hits,
+        crawl_evidence=crawl_evidence,
     )
 
     return PublishCampaignItem(
@@ -1077,11 +1085,18 @@ def get_publish_comparison(
         )
 
     latest_audit = db.get(GeoSiteAudit, campaign.latest_audit_id) if campaign.latest_audit_id else None
+    crawl_evidence = summarize_path_crawl_evidence(
+        db,
+        org_id=project.org_id,
+        project_id=project.id,
+        target_url=campaign.published_url,
+    )
     four_stage = build_four_stage_status(
         latest_audit=latest_audit,
         reprobe_batch_status=reprobe_batch.status if reprobe_batch else None,
         target_url_cited_count=reprobe_period.target_url_cited_count if reprobe_period else 0,
         official_domain_cited_count=reprobe_period.official_domain_cited_count if reprobe_period else 0,
+        crawl_evidence=crawl_evidence,
     )
 
     generated_at = utc_now().isoformat()

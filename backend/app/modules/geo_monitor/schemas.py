@@ -1048,3 +1048,103 @@ class CitationGapItem(BaseModel):
     action_items: list[str] = Field(default_factory=list)
     research_disclaimer: str = ""
     created_at: str
+
+
+# ---------------------------------------------------------------------------
+# Website Crawler Log Ingestion & Sitemap Coverage (Batch 3 - Module 3)
+# ---------------------------------------------------------------------------
+
+
+class CrawlerRuleItem(BaseModel):
+    bot_id: str
+    bot_name: str
+    vendor: str
+    category: str
+    ua_token: str
+    doc_source: str
+    verified_at: str
+
+
+class CrawlerLogImportRequest(BaseModel):
+    raw_text: str = Field(min_length=1)
+    source_format: Literal["auto", "nginx_combined", "jsonl", "csv"] = "auto"
+    filename: str = Field(default="", max_length=200)
+
+
+class CrawlerLogImportResponse(BaseModel):
+    batch_id: str
+    source_format: str
+    rule_catalog_version: str
+    window_start: str | None = None
+    window_end: str | None = None
+    total_lines: int = 0
+    matched_bot_events: int = 0
+    ignored_lines: int = 0
+    bots_detected: dict[str, int] = Field(default_factory=dict)
+    evidence_boundary_note: str = ""
+
+
+class CrawlerBotStatItem(BaseModel):
+    bot_id: str
+    bot_name: str
+    bot_vendor: str
+    bot_category: str
+    total_requests: int = 0
+    ok_2xx_requests: int = 0
+    error_requests: int = 0
+    distinct_path_count: int = 0
+    latest_event_time: str
+
+
+class CrawlerPathStatItem(BaseModel):
+    path: str
+    total_requests: int = 0
+    ok_2xx_requests: int = 0
+    error_requests: int = 0
+    bots: list[str] = Field(default_factory=list)
+    latest_event_time: str
+
+
+class CrawlerLogSummaryResponse(BaseModel):
+    project_id: str
+    rule_catalog_version: str
+    batch_count: int = 0
+    window_start: str | None = None
+    window_end: str | None = None
+    total_bot_events: int = 0
+    distinct_paths_crawled: int = 0
+    status_breakdown: dict[str, int] = Field(default_factory=dict)
+    bot_breakdown: list[CrawlerBotStatItem] = Field(default_factory=list)
+    top_paths: list[CrawlerPathStatItem] = Field(default_factory=list)
+    evidence_boundary_note: str = ""
+
+
+class SitemapCoverageRequest(BaseModel):
+    sitemap_url: str | None = Field(default=None, max_length=500)
+    urls: list[str] = Field(default_factory=list, max_length=2000)
+
+
+class SitemapCoveragePageItem(BaseModel):
+    url: str
+    path: str
+    status: str  # observed_ok | observed_error | observed_other | not_observed
+    total_requests: int = 0
+    ok_2xx_requests: int = 0
+    error_requests: int = 0
+    bots: list[str] = Field(default_factory=list)
+    latest_crawl_at: str | None = None
+
+
+class SitemapCoverageResponse(BaseModel):
+    project_id: str
+    has_crawler_logs: bool = False
+    window_start: str | None = None
+    window_end: str | None = None
+    total_pages: int = 0
+    observed_crawl_pages: int = 0
+    ok_2xx_pages: int = 0
+    error_only_pages: int = 0
+    unobserved_pages: int = 0
+    observed_coverage_rate: float | None = None
+    pages: list[SitemapCoveragePageItem] = Field(default_factory=list)
+    evidence_boundary_note: str = ""

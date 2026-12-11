@@ -672,6 +672,7 @@ def build_four_stage_status(
     reprobe_batch_status: str | None,
     target_url_cited_count: int,
     official_domain_cited_count: int,
+    crawl_evidence: dict | None = None,
 ) -> list[dict]:
     """Build explicit 4-stage verification pipeline (never collapses into a single 'GEO Done' badge)."""
     if latest_audit is None:
@@ -695,12 +696,51 @@ def build_four_stage_status(
             ),
         }
 
-    s3 = {
-        "key": "crawl_observed",
-        "label": "3. 观察到抓取",
-        "status": "not_connected",
-        "detail": "暂未接入客户官网爬虫日志（规划于第三批；不以页面上线替代抓取证据）",
-    }
+    if not crawl_evidence or not crawl_evidence.get("has_logs"):
+        s3 = {
+            "key": "crawl_observed",
+            "label": "3. 观察到抓取",
+            "status": "not_connected",
+            "detail": "暂未接入客户官网爬虫日志（可在「爬虫日志导入」接口上传 Nginx/CDN 日志后自动关联）",
+        }
+    else:
+        total_req = int(crawl_evidence.get("total_requests") or 0)
+        ok_req = int(crawl_evidence.get("ok_2xx_requests") or 0)
+        err_req = int(crawl_evidence.get("error_requests") or 0)
+        bots = [str(b) for b in (crawl_evidence.get("bots") or [])]
+        win_start = str(crawl_evidence.get("window_start") or "")[:10]
+        win_end = str(crawl_evidence.get("window_end") or "")[:10]
+        win_label = f"{win_start}~{win_end}" if (win_start and win_end) else "所接入日志时间段"
+        if ok_req > 0:
+            s3 = {
+                "key": "crawl_observed",
+                "label": "3. 观察到抓取",
+                "status": "passed",
+                "detail": (
+                    f"在所接入日志时间段（{win_label}）内，观察到该路径被 {'、'.join(bots[:4])} "
+                    f"请求 {total_req} 次（2xx {ok_req} 次）；注：仅表示观察到爬虫请求，不等同于已收录"
+                ),
+            }
+        elif err_req > 0:
+            s3 = {
+                "key": "crawl_observed",
+                "label": "3. 观察到抓取",
+                "status": "failed",
+                "detail": (
+                    f"在所接入日志时间段（{win_label}）内，{'、'.join(bots[:4])} 请求了该路径 {total_req} 次，"
+                    f"但均为异常状态码（4xx/5xx {err_req} 次），请排查权限或路径配置"
+                ),
+            }
+        else:
+            s3 = {
+                "key": "crawl_observed",
+                "label": "3. 观察到抓取",
+                "status": "not_observed",
+                "detail": (
+                    f"在所接入日志时间段（{win_label}）内未观察到该路径的爬虫请求"
+                    "（也可能受 CDN 缓存命中、日志范围或爬虫 UA 变动影响）"
+                ),
+            }
 
     if not reprobe_batch_status:
         s4 = {

@@ -8,6 +8,7 @@ from backend.app.core.database import get_db
 from backend.app.core.security import CurrentUser, get_current_user, require_roles
 from backend.app.modules.geo_monitor import (
     citation_gap_service,
+    crawler_log_service,
     evidence_service,
     job_queue,
     overview_service,
@@ -24,6 +25,10 @@ from backend.app.modules.geo_monitor.schemas import (
     CitationGapAnalyzeRequest,
     CitationGapCandidateItem,
     CitationGapItem,
+    CrawlerLogImportRequest,
+    CrawlerLogImportResponse,
+    CrawlerLogSummaryResponse,
+    CrawlerRuleItem,
     DisambiguationRulesPayload,
     DisambiguationRulesResponse,
     EstimateCostRequest,
@@ -66,6 +71,8 @@ from backend.app.modules.geo_monitor.schemas import (
     ScheduleRunResponse,
     ScheduleUpdateRequest,
     SiteAuditItem,
+    SitemapCoverageRequest,
+    SitemapCoverageResponse,
 )
 
 router = APIRouter(prefix="/api/v1/geo/projects/{project_id}/monitor", tags=["geo-monitor"])
@@ -839,3 +846,79 @@ def list_citation_gaps(
         recommended_action=recommended_action,
         limit=limit,
     )
+
+
+# ---------------------------------------------------------------------------
+# Website Crawler Log Ingestion & Sitemap Coverage (Batch 3 - Module 3)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/crawler-logs/rules", response_model=list[CrawlerRuleItem])
+def list_crawler_rules(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+) -> list[CrawlerRuleItem]:
+    if not current.can_access_project(project_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到对应 GEO 项目。")
+    return crawler_log_service.list_crawler_rules()
+
+
+@router.post("/crawler-logs/import", response_model=CrawlerLogImportResponse, status_code=status.HTTP_201_CREATED)
+def import_crawler_logs(
+    project_id: str,
+    payload: CrawlerLogImportRequest,
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> CrawlerLogImportResponse:
+    return crawler_log_service.import_crawler_logs(
+        db,
+        current,
+        project_id,
+        raw_text=payload.raw_text,
+        source_format=payload.source_format,
+        filename=payload.filename,
+    )
+
+
+@router.post("/crawler-logs/import-file", response_model=CrawlerLogImportResponse, status_code=status.HTTP_201_CREATED)
+async def import_crawler_logs_file(
+    project_id: str,
+    file: UploadFile = File(...),
+    source_format: str = Form(default="auto"),
+    current: CurrentUser = Depends(require_roles("org_admin", "operator")),
+    db: Session = Depends(get_db),
+) -> CrawlerLogImportResponse:
+    raw_bytes = await file.read(crawler_log_service.MAX_LOG_BYTES + 1)
+    if len(raw_bytes) > crawler_log_service.MAX_LOG_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="单次上传日志文件不能超过 5MB。",
+        )
+    text = raw_bytes.decode("utf-8", errors="replace")
+    return crawler_log_service.import_crawler_logs(
+        db,
+        current,
+        project_id,
+        raw_text=text,
+        source_format=source_format,
+        filename=file.filename or "upload.log",
+    )
+
+
+@router.get("/crawler-logs/summary", response_model=CrawlerLogSummaryResponse)
+def get_crawler_log_summary(
+    project_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CrawlerLogSummaryResponse:
+    return crawler_log_service.get_crawler_log_summary(db, current, project_id)
+
+
+@router.post("/crawler-logs/sitemap-coverage", response_model=SitemapCoverageResponse)
+def analyze_sitemap_coverage(
+    project_id: str,
+    payload: SitemapCoverageRequest,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SitemapCoverageResponse:
+    return crawler_log_service.analyze_sitemap_coverage(db, current, project_id, payload)
