@@ -152,3 +152,36 @@
 }
 
 [data-theme='light'] .opt-page { --tint: rgba(76, 29, 149, 0.04); }
+
+/* 品牌诊断 */
+.opt-page .dg { display: flex; flex-direction: column; gap: 16px; }
+.opt-page .dg select { max-width: 100%; min-width: 0; }
+.opt-page .dg > .card { min-width: 0; }
+.opt-page .dg h3 { margin: 0 0 6px; }
+.opt-page .dg h4 { margin: 20px 0 10px; font-size: 15px; }
+.opt-page .dg-platforms { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+.opt-page .dg-platforms label { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; font-size: 14px; cursor: pointer; }
+.opt-page .dg-platforms label.off { opacity: .6; cursor: default; }
+.opt-page .dg-platforms label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.opt-page .dg-platforms small { color: var(--warn); font-size: 12px; }
+.opt-page .dg-run, .opt-page .dg-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.opt-page .dg-head { justify-content: space-between; }
+.opt-page .dg-spin { animation: dg-spin 1s linear infinite; }
+@keyframes dg-spin { to { transform: rotate(360deg); } }
+.opt-page .dg-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 14px 0; }
+.opt-page .dg-metrics div { padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; }
+.opt-page .dg-metrics dt { font-size: 13px; color: var(--text-muted, var(--text)); }
+.opt-page .dg-metrics dd { margin: 6px 0 0; font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.opt-page .dg-metrics dd small { font-size: 14px; font-weight: 400; }
+.opt-page .dg-metrics dd.bad { color: var(--danger); }
+.opt-page .dg-bars, .opt-page .dg-issues { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.opt-page .dg-bars li { display: grid; grid-template-columns: 90px 1fr 60px; gap: 10px; align-items: center; font-size: 13px; }
+.opt-page .dg-bars i { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; }
+.opt-page .dg-bars b { display: block; height: 100%; background: var(--accent); }
+.opt-page .dg-bars strong { text-align: right; }
+.opt-page .dg-issues li { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; }
+.opt-page .dg-issues li > div { flex: 1; min-width: 240px; }
+.opt-page .dg-issues span { display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 6px; font-size: 12px; background: var(--border); }
+.opt-page .dg-issues li.high span { background: var(--danger-soft); color: var(--danger); }
+.opt-page .dg-issues li.medium span { background: var(--warn-soft); color: var(--warn); }
+.opt-page .dg-issues p { margin: 6px 0 0; font-size: 13px; line-height: 1.6; }

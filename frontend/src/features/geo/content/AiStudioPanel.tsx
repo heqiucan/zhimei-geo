@@ -48,9 +48,11 @@ const SAMPLE_RISKY_COPY = `# 热玛吉五代，顶级抗衰首选
 
 export default function AiStudioPanel({
   project,
+  canWrite,
   onDraftCreated,
 }: {
   project: GeoProject;
+  canWrite: boolean;
   onDraftCreated: (draftId: string) => void;
 }) {
   const { notify } = useGeoStore();
@@ -67,6 +69,9 @@ export default function AiStudioPanel({
   const [generatingReal, setGeneratingReal] = useState(false);
   const [activeFindingId, setActiveFindingId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [saving, setSaving] = useState(false);
+  // 同一选题/渠道/事实组合重复保存时，写入同一篇稿件的新版本
+  const [saved, setSaved] = useState<{ id: string; key: string } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -148,6 +153,36 @@ export default function AiStudioPanel({
     }
   };
 
+  const saveKey = [pickedQuestionId, channelId, ...pickedFactIds].join('|');
+  const canSave = canWrite && !saving && !!pickedQuestionId && draftText.trim().length >= 10;
+
+  const handleSave = async (submit: boolean) => {
+    setSaving(true);
+    const heading = draftText.match(/^#+\s*(.+)$/m)?.[1];
+    const title = (heading || topic || project.brand_name).trim().slice(0, 200);
+    try {
+      const draft =
+        saved && saved.key === saveKey
+          ? await api.createDraftRevision(project.id, saved.id, { body_md: draftText, title, submit })
+          : await api.createDraft(project.id, {
+              question_id: pickedQuestionId,
+              title,
+              body_md: draftText,
+              template_type: channel.templateType,
+              channel: channel.id,
+              source_ids: pickedFactIds,
+              submit,
+            });
+      setSaved({ id: draft.id, key: saveKey });
+      notify(submit ? '已提交审核。' : '草稿已保存。');
+      if (submit) onDraftCreated(draft.id);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSelectFinding = (f: Finding) => {
     setActiveFindingId(f.id);
     editorRef.current?.focusRange(f.start, f.end);
@@ -170,7 +205,7 @@ export default function AiStudioPanel({
     setTimeout(() => setCopied(false), 1500);
   };
 
-  const canReal = !generatingReal && selectedFacts.length > 0 && !!pickedQuestionId;
+  const canReal = canWrite && !generatingReal && selectedFacts.length > 0 && !!pickedQuestionId;
   const ChannelIcon = CHANNEL_ICONS[channel.id] || BookOpenText;
   const stepDone = {
     topic: topic.trim().length > 0,
@@ -240,7 +275,7 @@ export default function AiStudioPanel({
                   ))}
                 </select>
               )}
-              <span className="cp-hint">关联监测问题后，可调用模型网关起草并自动落库。</span>
+              <span className="cp-hint">起草和保存稿件都需要关联一个监测问题。</span>
             </section>
 
             <section className="cp-step">
@@ -359,13 +394,22 @@ export default function AiStudioPanel({
                 aria-label="清空内容"
                 title="清空内容"
                 disabled={!draftText}
-                onClick={() => setDraftText('')}
+                onClick={() => {
+                  setDraftText('');
+                  setSaved(null);
+                }}
               >
                 <Eraser size={14} />
               </button>
               <button type="button" className="cp-btn" disabled={!draftText} onClick={handleCopy}>
                 {copied ? <Check size={13} /> : <Copy size={13} />}
                 {copied ? '已复制' : '复制'}
+              </button>
+              <button type="button" className="cp-btn" disabled={!canSave} onClick={() => void handleSave(false)}>
+                保存草稿
+              </button>
+              <button type="button" className="cp-btn primary" disabled={!canSave} onClick={() => void handleSave(true)}>
+                提交审核
               </button>
             </div>
           </div>
@@ -407,7 +451,7 @@ export default function AiStudioPanel({
               {analysis.grade === 'empty'
                 ? '等待内容'
                 : analysis.passed
-                  ? '本地扫描通过：0 红线。此稿件仅为本地预览，入库后进入终审台签发。'
+                  ? '本地扫描通过：0 红线。保存后进入「内容审校与发布」。'
                   : `本地扫描发现 ${analysis.blocks.length} 处红线，签发前必须修正。`}
             </span>
             {analysis.grade !== 'empty' && (

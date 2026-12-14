@@ -4,14 +4,23 @@ version: "1.0.0"
 description: 面向国内大型医美集团与多院区机构的 GEO 意图体系、权威信源分类、广告法/医疗广告红线及内容模板配置包。
 
 platforms:
-  - id: doubao
-    label: 豆包
-    capture_modes: ["api_auto", "manual_app"]
   - id: deepseek
     label: DeepSeek
     capture_modes: ["api_auto", "manual_app"]
+  - id: zhipu
+    label: 智谱清言
+    capture_modes: ["api_auto", "manual_app"]
+  - id: doubao
+    label: 豆包
+    capture_modes: ["api_auto", "manual_app"]
   - id: kimi
     label: Kimi
+    capture_modes: ["api_auto", "manual_app"]
+  - id: qwen
+    label: 千问
+    capture_modes: ["api_auto", "manual_app"]
+  - id: yuanbao
+    label: 元宝
     capture_modes: ["api_auto", "manual_app"]
 
 intents:

@@ -30,9 +30,14 @@
   .rv-next-text p { margin: 0; }
 
   /* board */
-  .rv-board { display: grid; grid-template-columns: repeat(4, minmax(210px, 1fr)); gap: 14px; padding: 16px; overflow-x: auto; }
+  .rv-board { display: grid; grid-template-columns: repeat(5, minmax(190px, 1fr)); gap: 14px; padding: 16px; overflow-x: auto; }
   .rv-lane { --tone: #94a3b8; display: flex; flex-direction: column; gap: 10px; min-height: 260px; padding: 12px; border-radius: 14px; background: var(--accent-soft); background: color-mix(in srgb, var(--tone) 9%, transparent); }
   .rv-lane.in_review { --tone: #d97706; }
+  .rv-lane.rejected { --tone: #dc2626; }
+  .rv-plans { display: flex; flex-direction: column; gap: 16px; }
+  .rv-plan-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; align-items: end; }
+  .rv-reject { display: flex; flex-wrap: wrap; gap: 8px; }
+  .rv-reject .cp-input { flex: 1; min-width: 220px; }
   .rv-lane.approved { --tone: #059669; }
   .rv-lane.published { --tone: #2563eb; }
   .rv-lane header { padding: 0 4px 8px; border-bottom: 3px solid var(--tone); }

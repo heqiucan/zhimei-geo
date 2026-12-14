@@ -121,6 +121,26 @@ export default function ProjectsPage({
     }
   };
 
+  // 停用后不能发起诊断或新建内容，历史数据保留
+  const toggleArchived = async () => {
+    const current = projects.find((p) => p.id === editingId);
+    if (!current) return;
+    const archive = current.status !== 'archived';
+    if (archive && !window.confirm(`停用「${current.name}」后将不能发起诊断和新建内容，历史数据保留。确定停用？`)) return;
+    setSaving(true);
+    setError('');
+    try {
+      const updated = await api.updateProject(editingId, { status: archive ? 'archived' : 'active' });
+      setDrawerMode(null);
+      onUpdated(updated);
+      notify(archive ? '院区已停用。' : '院区已重新启用。');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const cities = Array.from(new Set(projects.map((p) => p.city).filter(Boolean)));
   const totalDoctors = projects.reduce((sum, p) => sum + p.doctor_names.length, 0);
   const totalCompetitors = projects.reduce((sum, p) => sum + p.competitors.length, 0);
@@ -222,13 +242,16 @@ export default function ProjectsPage({
       {view === 'cards' ? (
         <div className="adm-clinics">
           {visible.map((project) => (
-            <article key={project.id} className="adm-clinic" style={{ '--h': hue(project.city) } as React.CSSProperties}>
+            <article key={project.id} className={`adm-clinic ${project.status === 'archived' ? 'off' : ''}`} style={{ '--h': hue(project.city) } as React.CSSProperties}>
               <header>
                 <span className="adm-seal" aria-hidden>
                   {(project.city || project.name).slice(0, 1)}
                 </span>
                 <div>
-                  <h3>{project.name}</h3>
+                  <h3>
+                    {project.name}
+                    {project.status === 'archived' && <span className="badge warn">已停用</span>}
+                  </h3>
                   <p>
                     {project.city || '未填城市'}，{project.clinic_name || project.brand_name}
                   </p>
@@ -364,6 +387,11 @@ export default function ProjectsPage({
               <label>当地主要竞品机构（逗号分隔）</label>
               <input value={competitors} onChange={(e) => setCompetitors(e.target.value)} placeholder="当地竞品A, 当地竞品B" />
             </div>
+            {drawerMode === 'edit' && (
+              <button type="button" className="btn" disabled={saving} onClick={toggleArchived}>
+                {projects.find((p) => p.id === editingId)?.status === 'archived' ? '重新启用院区' : '停用院区'}
+              </button>
+            )}
             <button type="submit" className="btn primary" disabled={saving}>
               {saving ? '保存中...' : drawerMode === 'edit' ? '保存修改' : '创建并进入项目'}
             </button>

@@ -26,6 +26,8 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
   const [weeklyWebhook, setWeeklyWebhook] = useState('');
   const [report, setReport] = useState<ReportSummaryResponse | null>(null);
   const [captureMode, setCaptureMode] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -47,7 +49,7 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
     void Promise.all(
       allProjects.map(async (p) => {
         try {
-          return [p.id, await api.reportSummary(p.id, captureMode || undefined)] as const;
+          return [p.id, await api.reportSummary(p.id, captureMode || undefined, { from: dateFrom, to: dateTo })] as const;
         } catch {
           return [p.id, null] as const;
         }
@@ -60,14 +62,14 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
     return () => {
       cancelled = true;
     };
-  }, [subTab, allProjects, captureMode]);
+  }, [subTab, allProjects, captureMode, dateFrom, dateTo]);
 
   const loadReport = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
       const [rep, projList] = await Promise.all([
-        api.reportSummary(project.id, captureMode || undefined),
+        api.reportSummary(project.id, captureMode || undefined, { from: dateFrom, to: dateTo }),
         api.listProjects(),
       ]);
       setReport(rep);
@@ -77,7 +79,7 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
     } finally {
       setLoading(false);
     }
-  }, [project.id, captureMode]);
+  }, [project.id, captureMode, dateFrom, dateTo]);
 
   useEffect(() => {
     void loadReport();
@@ -96,7 +98,7 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
 
   const exportMarkdown = async () => {
     try {
-      const res = await api.exportReportMarkdown(project.id, captureMode || undefined);
+      const res = await api.exportReportMarkdown(project.id, captureMode || undefined, { from: dateFrom, to: dateTo });
       downloadTextFile(res.filename, res.content_md, 'text/markdown;charset=utf-8');
       notify('体检报告 Markdown 已生成下载。');
     } catch (err) {
@@ -124,6 +126,23 @@ export default function ReportsPage({ project }: { project: GeoProject }) {
             <option value="api_auto">仅官方 API 轨道</option>
             <option value="manual_app">仅 C 端 App 人工轨道</option>
           </select>
+          <span className="rp-range">
+            <input type="date" aria-label="开始日期" value={dateFrom} max={dateTo || undefined} onChange={(e) => setDateFrom(e.target.value)} />
+            至
+            <input type="date" aria-label="结束日期" value={dateTo} min={dateFrom || undefined} onChange={(e) => setDateTo(e.target.value)} />
+            {(dateFrom || dateTo) && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setDateFrom('');
+                  setDateTo('');
+                }}
+              >
+                清除
+              </button>
+            )}
+          </span>
           <button type="button" className="btn" onClick={() => window.print()}>
             <Printer size={16} />
             打印 / 另存 PDF

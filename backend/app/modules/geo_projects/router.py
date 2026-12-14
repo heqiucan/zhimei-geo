@@ -1,6 +1,8 @@
 """GEO medical clinic/project CRUD routes with strict tenant isolation (A-line owned)."""
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -36,6 +38,7 @@ class ProjectUpdateRequest(BaseModel):
     doctor_names: list[str] | None = None
     official_domains: list[str] | None = None
     competitors: list[str] | None = None
+    status: Literal["active", "archived"] | None = None
 
 
 def _serialize(project: GeoProject) -> dict:

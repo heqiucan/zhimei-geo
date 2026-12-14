@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, HelpCircle } from 'lucide-react';
 import type { BatchTrendItem, GeoObservationItem, GeoProject } from '../../../api/types';
 
 export type DateRangeDays = 7 | 30 | 90;
@@ -26,7 +26,7 @@ interface AnalyticsSeries {
   points: SeriesPoint[];
 }
 
-const LINE_COLORS = ['#7652E8', '#5B8DEF', '#2FA4A9', '#8E98B3'];
+const LINE_COLORS = ['#7652E8', '#9CA3AF', '#5B8DEF', '#2FA4A9'];
 
 function formatBatchTick(iso: string, index: number, sameDayCounts: Record<string, number>, seenDay: Record<string, number>): string {
   const d = new Date(iso);
@@ -212,15 +212,6 @@ export default function BrandVisibilityTrendCard({
 
   // Core metric strip values (strictly real)
   const totalValidCount = validObservations.length;
-  const brandHitCount = validObservations.filter((o) => o.mentioned).length;
-  const currentBrandRate =
-    totalValidCount > 0 ? Number(((brandHitCount / totalValidCount) * 100).toFixed(1)) : null;
-
-  const brandSeries = chartModel.series[0];
-  const latestBrandDelta =
-    brandSeries && brandSeries.points.length >= 2
-      ? brandSeries.points[brandSeries.points.length - 1].delta
-      : null;
 
   // Honest lightweight data state badge
   const statusBadge = useMemo(() => {
@@ -241,12 +232,12 @@ export default function BrandVisibilityTrendCard({
   };
 
   // SVG geometry
-  const width = 820;
-  const height = 252;
-  const padL = 44;
-  const padR = 24;
-  const padT = 22;
-  const padB = 34;
+  const width = 680;
+  const height = 224;
+  const padL = 42;
+  const padR = 20;
+  const padT = 18;
+  const padB = 30;
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
   const nPoints = validBatches.length;
@@ -258,24 +249,29 @@ export default function BrandVisibilityTrendCard({
   const yForValue = (val: number) =>
     padT + innerH - (Math.max(0, Math.min(100, val)) / 100) * innerH;
 
-  // Evenly skip X-axis labels if > 8 batches so labels stay clean and uncrowded
-  const xLabelStep = nPoints > 8 ? Math.ceil(nPoints / 7) : 1;
+  // Evenly skip X-axis labels if > 7 batches so labels stay clean and uncrowded
+  const xLabelStep = nPoints > 7 ? Math.ceil(nPoints / 6) : 1;
 
   const visibleSeries = chartModel.series.filter((s) => !hiddenIds.includes(s.id));
   const activeHoverIdx = hoverIdx !== null && hoverIdx < nPoints ? hoverIdx : null;
 
   return (
-    <section className="ga-scope ga-card">
-      {/* 1. Module Header */}
-      <div className="ga-header">
-        <div>
-          <h3 className="ga-title">品牌 AI 可见度趋势</h3>
-          <p className="ga-subtitle">追踪品牌在主流 AI 平台中的曝光变化</p>
+    <section className="ga-scope ov-card">
+      {/* 1. Module Header (Image 1 Revenue Overview style) */}
+      <div className="ov-card-head">
+        <div className="ov-card-title-wrap">
+          <h3 className="ov-card-title">品牌 AI 可见度趋势</h3>
+          <span
+            className="metric-help-tip"
+            title="按真实采样批次追踪本院与同城竞品在 AI 回答中的曝光变化（无样本时不绘制假曲线）"
+          >
+            <HelpCircle size={13} />
+          </span>
         </div>
 
         <div className="ga-controls">
-          <span className="ga-status-tag" title="同步受页面顶部时间范围控制">
-            统计窗口：近 {dateRangeDays} 天
+          <span className="ov-pill-tag" title="同步受页面顶部时间范围控制">
+            近 {dateRangeDays} 天
           </span>
           <span className="ga-status-tag" title="当前图表数据来源与样本充分度">
             <span className={`ga-status-dot ${statusBadge.tone}`} />
@@ -284,85 +280,49 @@ export default function BrandVisibilityTrendCard({
         </div>
       </div>
 
-      {/* 2. Compact Horizontal Metric Summary Strip */}
-      <div className="ga-metric-strip">
-        <div className="ga-metric-item">
-          <span className="ga-metric-label">当前品牌 AI 可见度</span>
-          <span className="ga-metric-value hero">
-            {currentBrandRate === null ? '—' : `${currentBrandRate}%`}
+      {/* 2. Clean Pill Legend (matching Revenue Overview) */}
+      <div className="ga-legend-row" style={{ marginTop: -2, marginBottom: 0 }}>
+        <div className="ga-legend-items" role="group" aria-label="点击切换折线显示">
+          {chartModel.series.map((s) => {
+            const dimmed = hiddenIds.includes(s.id);
+            const latestVal = s.points.length ? s.points[s.points.length - 1].value : null;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                className={`ga-legend-btn ${dimmed ? 'dimmed' : ''}`}
+                style={{ padding: '2px 6px', fontSize: 12 }}
+                onClick={() => toggleSeries(s.id)}
+              >
+                <span
+                  style={{
+                    width: 12,
+                    height: 4,
+                    borderRadius: 999,
+                    background: s.color,
+                    display: 'inline-block',
+                  }}
+                />
+                <span>{s.name}</span>
+                {s.isBrand && <span className="ga-brand-pill">本院</span>}
+                {latestVal !== null && (
+                  <span style={{ color: 'var(--ga-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                    {latestVal}%
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        {nPoints > 0 && (
+          <span style={{ fontSize: 11.5, color: 'var(--ga-muted)' }}>
+            共 {validBatches.length} 批次 · {totalValidCount} 样本
           </span>
-          <span className="ga-metric-sub">{project.brand_name}</span>
-        </div>
-
-        <div className="ga-metric-item">
-          <span className="ga-metric-label">较上一周期变化</span>
-          <span
-            className={`ga-metric-value ${
-              latestBrandDelta === null
-                ? 'ga-delta-flat'
-                : latestBrandDelta > 0
-                  ? 'ga-delta-up'
-                  : latestBrandDelta < 0
-                    ? 'ga-delta-down'
-                    : 'ga-delta-flat'
-            }`}
-          >
-            {latestBrandDelta === null
-              ? '—'
-              : `${latestBrandDelta > 0 ? '+' : ''}${latestBrandDelta}pp`}
-          </span>
-          <span className="ga-metric-sub">
-            {latestBrandDelta === null ? '需至少 2 个有效批次' : '相邻采样批次对比'}
-          </span>
-        </div>
-
-        <div className="ga-metric-item">
-          <span className="ga-metric-label">监测周期</span>
-          <span className="ga-metric-value">近 {dateRangeDays} 天</span>
-          <span className="ga-metric-sub">共 {validBatches.length} 个有效批次</span>
-        </div>
-
-        <div className="ga-metric-item">
-          <span className="ga-metric-label">有效命中样本数</span>
-          <span className="ga-metric-value">{brandHitCount}</span>
-          <span className="ga-metric-sub">总有效样本 {totalValidCount} 条</span>
-        </div>
+        )}
       </div>
 
-      {/* 3. Interactive Legend */}
-      {nPoints > 0 && (
-        <div className="ga-legend-row">
-          <div className="ga-legend-items" role="group" aria-label="点击切换折线显示">
-            {chartModel.series.map((s) => {
-              const dimmed = hiddenIds.includes(s.id);
-              const latestVal = s.points.length ? s.points[s.points.length - 1].value : null;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  className={`ga-legend-btn ${dimmed ? 'dimmed' : ''}`}
-                  onClick={() => toggleSeries(s.id)}
-                >
-                  <span className="ga-legend-swatch" style={{ background: s.color }} />
-                  <span>{s.name}</span>
-                  {s.isBrand && <span className="ga-brand-pill">当前品牌</span>}
-                  {latestVal !== null && (
-                    <span style={{ color: 'var(--ga-muted)', fontVariantNumeric: 'tabular-nums' }}>
-                      {latestVal}%
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-          <span style={{ fontSize: 12, color: 'var(--ga-muted)' }}>
-            点击图例可切换对比折线 · 悬停查看周期明细
-          </span>
-        </div>
-      )}
-
-      {/* 4. Line Chart Stage (0% - 100% fixed Y-axis, zero fake curves) */}
-      <div className="ga-chart-stage" onMouseLeave={() => setHoverIdx(null)}>
+      {/* 3. Line Chart Stage (0% - 100% fixed Y-axis, zero fake curves) */}
+      <div className="ga-chart-stage" style={{ flex: 1 }} onMouseLeave={() => setHoverIdx(null)}>
         {nPoints === 0 ? (
           <div style={{ position: 'relative' }}>
             <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', height: 'auto', display: 'block', opacity: 0.55 }}>
@@ -446,15 +406,17 @@ export default function BrandVisibilityTrendCard({
                 );
               })}
 
-              {/* Hover crosshair guide line */}
+              {/* Hover dashed crosshair guide line (matching Revenue Overview) */}
               {activeHoverIdx !== null && (
                 <line
                   x1={xForIndex(activeHoverIdx)}
                   y1={padT}
                   x2={xForIndex(activeHoverIdx)}
                   y2={padT + innerH}
-                  stroke="var(--ga-divider)"
-                  strokeWidth="1.2"
+                  stroke="#7652E8"
+                  strokeOpacity="0.55"
+                  strokeDasharray="4 4"
+                  strokeWidth="1.25"
                 />
               )}
 
@@ -505,15 +467,17 @@ export default function BrandVisibilityTrendCard({
 
               {/* X-axis tick labels */}
               {chartModel.tickLabels.map((label, idx) => {
-                const show = idx === 0 || idx === nPoints - 1 || idx % xLabelStep === 0;
+                const isHovered = activeHoverIdx === idx;
+                const show = isHovered || idx === 0 || idx === nPoints - 1 || idx % xLabelStep === 0;
                 if (!show) return null;
                 return (
                   <text
                     key={`${label}-${idx}`}
                     x={xForIndex(idx)}
-                    y={height - 10}
+                    y={height - 8}
                     textAnchor="middle"
-                    fill="var(--ga-muted)"
+                    fill={isHovered ? '#7652E8' : 'var(--ga-muted)'}
+                    fontWeight={isHovered ? 700 : 400}
                     fontSize="11"
                   >
                     {label}

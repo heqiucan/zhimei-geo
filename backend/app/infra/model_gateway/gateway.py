@@ -57,6 +57,7 @@ def describe_routes() -> list[dict]:
         "zhipu": bool(settings.zhipu_api_key),
         "doubao": bool(settings.doubao_api_key),
         "kimi": bool(settings.kimi_api_key),
+        "ernie": bool(settings.ernie_api_key),
     }
     routes = [
         ModelRoute(tier="fast", primary=settings.model_fast_primary, fallback=settings.model_fast_fallback),
@@ -88,17 +89,22 @@ def _resolve_provider(spec: str) -> tuple[str, str, str, str]:
     if ":" in spec:
         provider, model = spec.split(":", 1)
     else:
-        provider, model = "deepseek", spec or "deepseek-chat"
+        provider, model = "deepseek", spec
     provider = provider.strip().lower()
     model = model.strip()
     if provider == "deepseek":
-        return "deepseek", model or "deepseek-chat", settings.deepseek_api_key, settings.deepseek_base_url
+        # "deepseek-chat" is retired; an old .env value maps to the current model.
+        if model in ("", "deepseek-chat"):
+            model = settings.deepseek_model
+        return "deepseek", model, settings.deepseek_api_key, settings.deepseek_base_url
     if provider == "zhipu":
         return "zhipu", model or "glm-4-flash-250414", settings.zhipu_api_key, settings.zhipu_base_url
     if provider == "doubao":
         return "doubao", model or "doubao-1-5-pro-32k-250115", settings.doubao_api_key, settings.doubao_base_url
     if provider == "kimi":
         return "kimi", model or "moonshot-v1-8k", settings.kimi_api_key, settings.kimi_base_url
+    if provider == "ernie":
+        return "ernie", model or settings.ernie_model, settings.ernie_api_key, settings.ernie_base_url
     raise ModelGatewayError(f"不支持的模型提供方：{provider}", status_code=400)
 
 
@@ -126,6 +132,7 @@ def _invoke_once(
                     {"role": "user", "content": user_prompt},
                 ],
                 "temperature": 0.3,
+                **({"thinking": {"type": "disabled"}} if provider == "deepseek" else {}),
             },
             timeout=60.0,
         )
@@ -182,7 +189,7 @@ def call_tiered_model(
     )
     candidates = [c.strip() for c in candidates if c and c.strip()]
     if not candidates:
-        candidates = ["deepseek:deepseek-chat"]
+        candidates = [f"deepseek:{settings.deepseek_model}"]
 
     last_err: ModelGatewayError | None = None
     for spec in candidates:

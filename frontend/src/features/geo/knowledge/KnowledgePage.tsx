@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   AlertTriangle,
   Archive,
+  BellRing,
   Code2,
   Database,
   Download,
+  FileSearch,
   FileUp,
   History,
   Pencil,
@@ -24,15 +26,19 @@ import type {
   UserProfile,
 } from '../../../api/types';
 import { ModalDialog, SideDrawer } from '../../../shared/geoComponents';
-import { PrototypeBadge, SubTabBar } from '../../../shared/geoCharts';
+import { SubTabBar } from '../../../shared/geoCharts';
 import {
   downloadTextFile,
   KNOWLEDGE_CATEGORIES,
   scanMedicalTextLocal,
 } from '../../../shared/geoPreviewData';
 import { useGeoStore } from '../../../shared/geoStore';
+import KnowledgeBatchImportPanel from './KnowledgeBatchImportPanel';
+import KnowledgeMisstatementsDrawer from './KnowledgeMisstatementsDrawer';
 
 type KnowledgeSubTab = 'assets' | 'batch_import';
+
+const PATIENT_RECORD_RE = /(?:病历号|住院号|门诊号|就诊卡号|医保卡号)[：:\s]*[A-Za-z0-9-]{4,}|(?:患者姓名|求美者姓名|就诊人|病人姓名)[：:\s]*[\u4e00-\u9fff]{2,4}/;
 
 interface KnowledgePageProps {
   project: GeoProject;
@@ -63,7 +69,12 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
   const [subTab, setSubTab] = useState<KnowledgeSubTab>('assets');
   const [category, setCategory] = useState<string>('全部分类');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [expiryFilter, setExpiryFilter] = useState<string>('');
   const [search, setSearch] = useState('');
+  const [checkingExpiry, setCheckingExpiry] = useState(false);
+
+  // Misstatement reverse-lookup drawer
+  const [misstatementSource, setMisstatementSource] = useState<KnowledgeSourceItem | null>(null);
 
   // Create or new-version drawer
   const [drawerMode, setDrawerMode] = useState<'create' | 'revise' | null>(null);
@@ -96,6 +107,7 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
       const res = await api.listKnowledgeSources(project.id, {
         category: category === '全部分类' ? undefined : category,
         status: statusFilter || undefined,
+        expiry_status: expiryFilter || undefined,
         q: search.trim() || undefined,
       });
       setData(res);
@@ -104,7 +116,7 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
     } finally {
       setLoading(false);
     }
-  }, [project.id, category, statusFilter, search]);
+  }, [project.id, category, statusFilter, expiryFilter, search]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -114,7 +126,20 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
   }, [loadSources]);
 
   const privacyScan = useMemo(() => scanMedicalTextLocal(`${title}\n${content}`), [title, content]);
-  const privacyHits = privacyScan.findings.filter((f) => f.rule === '隐私脱敏拦截');
+  const privacyHits = useMemo(() => {
+    const hits = privacyScan.findings
+      .filter((f) => f.rule === '隐私脱敏拦截')
+      .map((f) => ({ message: f.message, matched: f.matched }));
+    const patientMatch = PATIENT_RECORD_RE.exec(`${title}\n${content}`);
+    if (patientMatch) {
+      const raw = patientMatch[0];
+      hits.push({
+        message: '检测到疑似患者病历号/患者姓名，严禁录入公开事实库',
+        matched: raw.length > 4 ? `${raw.slice(0, 4)}****` : raw,
+      });
+    }
+    return hits;
+  }, [privacyScan, title, content]);
 
   const allowedCategories = data?.allowed_categories?.length
     ? data.allowed_categories
@@ -236,7 +261,32 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
     }
   };
 
-  const counts = data?.counts || { total: 0, approved: 0, draft: 0, expiring_soon: 0, expired: 0 };
+  const handleRunExpiryCheck = async () => {
+    setCheckingExpiry(true);
+    setError('');
+    try {
+      const res = await api.runKnowledgeExpiryCheck(project.id, false);
+      notify(
+        `到期巡检完成：核查 ${res.checked_sources} 份资料，临期 ${res.expiring_soon_count} 份、已过期 ${res.expired_count} 份；本次新增预警 ${res.alerted_count} 条` +
+          (res.webhook_sent ? '（已推送 Webhook）' : '（已写入审计日志）') +
+          '。'
+      );
+      await loadSources();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '执行到期预警巡检失败');
+    } finally {
+      setCheckingExpiry(false);
+    }
+  };
+
+  const counts = data?.counts || {
+    total: 0,
+    approved: 0,
+    draft: 0,
+    expiring_soon: 0,
+    expired: 0,
+    with_misstatements: 0,
+  };
   const items = data?.items || [];
 
   return (
@@ -250,11 +300,25 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
             </div>
             <p className="muted" style={{ margin: '6px 0 0' }}>
               总计 {counts.total} 份 · 已审核可用 {counts.approved} 份 · 待审核 {counts.draft} 份
-              {counts.expiring_soon > 0 ? ` · ${counts.expiring_soon} 份 30 天内到期` : ''}
+              {counts.expiring_soon > 0 ? ` · ${counts.expiring_soon} 份 30 天内临期` : ''}
               {counts.expired > 0 ? ` · ${counts.expired} 份已过期` : ''}
+              {(counts.with_misstatements || 0) > 0
+                ? ` · ${counts.with_misstatements} 份关联 AI 误述`
+                : ''}
             </p>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {canReview && (
+              <button
+                type="button"
+                className="btn"
+                onClick={handleRunExpiryCheck}
+                disabled={checkingExpiry}
+              >
+                <BellRing size={15} />
+                {checkingExpiry ? '巡检中...' : '到期巡检预警'}
+              </button>
+            )}
             <button type="button" className="btn" onClick={openExport} disabled={loadingExport}>
               <Code2 size={15} />
               {loadingExport ? '生成中...' : '导出 Schema / llms.txt'}
@@ -286,44 +350,68 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
         )}
 
         {subTab === 'batch_import' ? (
-          <div
-            style={{
-              padding: 28,
-              borderRadius: 12,
-              border: '1.5px dashed var(--border-strong)',
-              background: 'var(--surface-elevated)',
-              textAlign: 'center',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 10,
+          <KnowledgeBatchImportPanel
+            project={project}
+            canCreate={canCreate}
+            onImported={async () => {
+              setSubTab('assets');
+              await loadSources();
             }}
-          >
-            <FileUp size={28} color="var(--accent)" />
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
-              <strong>批量上传院区资质 Word / PDF / Excel 档案</strong>
-              <PrototypeBadge line="B 线" note="文档解析 + pgvector 语义切片 · B 线待接后端" />
-            </div>
-            <p className="muted" style={{ maxWidth: 560, margin: 0, lineHeight: 1.6 }}>
-              支持将医院《医疗机构执业许可证》、主诊医生简介、热玛吉/超声炮官方授权函、广审批件及价目说明一键解析切片；入库前自动执行手机号/身份证隐私硬脱敏，全部生成「待审核」草稿由法务签发后生效。
-            </p>
-            <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() =>
-                  notify('批量文档解析器为前端交互设计，当前可先点击右上角「新增权威资料」直接写入 PostgreSQL。')
-                }
-              >
-                选择本地 PDF / Word / Excel 文件
-              </button>
-              <button type="button" className="btn" onClick={() => setSubTab('assets')}>
-                返回实库台账
-              </button>
-            </div>
-          </div>
+            onBack={() => setSubTab('assets')}
+          />
         ) : (
           <>
+        {(counts.expired > 0 || counts.expiring_soon > 0) && (
+          <div
+            className={`alert ${counts.expired > 0 ? 'error' : ''}`}
+            style={{
+              marginBottom: 12,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <AlertTriangle size={16} />
+              <strong>证照 / 广审号到期治理预警：</strong>
+              {counts.expired > 0 && (
+                <span>
+                  {counts.expired} 份已过期（已自动从官网导出及下游创作引用池剔除，历史版本保留）
+                </span>
+              )}
+              {counts.expiring_soon > 0 && (
+                <span>{counts.expiring_soon} 份 30 天内临期，请尽快编辑升版续期</span>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {counts.expired > 0 && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setExpiryFilter(expiryFilter === 'expired' ? '' : 'expired')}
+                >
+                  {expiryFilter === 'expired' ? '取消只看已过期' : `只看已过期 (${counts.expired})`}
+                </button>
+              )}
+              {counts.expiring_soon > 0 && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() =>
+                    setExpiryFilter(expiryFilter === 'expiring_soon' ? '' : 'expiring_soon')
+                  }
+                >
+                  {expiryFilter === 'expiring_soon'
+                    ? '取消只看临期'
+                    : `只看 30 天临期 (${counts.expiring_soon})`}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="filter-bar" style={{ marginBottom: 12 }}>
           <label className="search-box">
             <Search size={15} color="var(--text-muted)" />
@@ -344,6 +432,17 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
             <option value="approved">已审核可用</option>
             <option value="draft">待合规审核</option>
             <option value="revoked">已撤回</option>
+            <option value="expired">已过期</option>
+          </select>
+          <select
+            className="filter-select"
+            aria-label="按有效期状态筛选"
+            value={expiryFilter}
+            onChange={(e) => setExpiryFilter(e.target.value)}
+          >
+            <option value="">全部有效期状态</option>
+            <option value="valid">正常有效</option>
+            <option value="expiring_soon">30 天内临期</option>
             <option value="expired">已过期</option>
           </select>
         </div>
@@ -397,16 +496,33 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    {source.expiry_state === 'expiring_soon' && (
+                    {(source.expiry_status || source.expiry_state) === 'expiring_soon' && (
                       <span className="badge warn">
                         <AlertTriangle size={12} />
-                        30 天内到期
+                        {typeof source.days_until_expiry === 'number'
+                          ? `临期 · 剩余 ${Math.max(0, source.days_until_expiry)} 天`
+                          : '30 天内临期'}
                       </span>
                     )}
-                    {source.expiry_state === 'expired' && (
+                    {(source.expiry_status || source.expiry_state) === 'expired' && (
                       <span className="badge danger">
                         <AlertTriangle size={12} />
-                        凭证已过期
+                        {typeof source.days_until_expiry === 'number'
+                          ? `已过期 ${Math.abs(source.days_until_expiry)} 天 · 已剔除导出`
+                          : '凭证已过期 · 已剔除导出'}
+                      </span>
+                    )}
+                    {(source.expiry_status || source.expiry_state) === 'valid' &&
+                      source.expires_at &&
+                      typeof source.days_until_expiry === 'number' && (
+                        <span className="badge good">
+                          有效期正常 · 剩余 {source.days_until_expiry} 天
+                        </span>
+                      )}
+                    {(source.misstatement_count || 0) > 0 && (
+                      <span className="badge danger">
+                        <AlertTriangle size={12} />
+                        AI 误述 {source.misstatement_count} 次
                       </span>
                     )}
                     <span
@@ -440,6 +556,19 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
                       : `创建/更新：${formatTime(source.updated_at)}`}
                   </span>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={
+                        (source.misstatement_count || 0) > 0
+                          ? { borderColor: 'var(--danger, #dc2626)', color: 'var(--danger, #dc2626)' }
+                          : undefined
+                      }
+                      onClick={() => setMisstatementSource(source)}
+                    >
+                      <FileSearch size={14} />
+                      误述反查 ({source.misstatement_count || 0})
+                    </button>
                     <button type="button" className="btn" onClick={() => openHistory(source)}>
                       <History size={14} />
                       版本历史 ({source.current_version})
@@ -601,7 +730,12 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
       {exportData && (
         <ModalDialog
           title="Layer 1 机器可读导出（基于数据库真实已审核事实）"
-          subtitle={`当前已纳入 ${exportData.approved_source_count} 份已审核且未过期资料；草稿与已过期凭证不会输出`}
+          subtitle={
+            `当前已纳入 ${exportData.approved_source_count} 份已审核且未过期资料` +
+            ((exportData.excluded_expired_count || 0) > 0
+              ? `；已自动剔除 ${exportData.excluded_expired_count} 份过期证照（历史版本保留）`
+              : '；草稿与已过期凭证不会输出')
+          }
           onClose={() => setExportData(null)}
         >
           <div className="chip-row">
@@ -641,6 +775,14 @@ export default function KnowledgePage({ project, userRole }: KnowledgePageProps)
             </button>
           </div>
         </ModalDialog>
+      )}
+      {misstatementSource && (
+        <KnowledgeMisstatementsDrawer
+          project={project}
+          source={misstatementSource}
+          userRole={userRole}
+          onClose={() => setMisstatementSource(null)}
+        />
       )}
     </>
   );

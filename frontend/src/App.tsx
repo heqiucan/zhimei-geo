@@ -288,6 +288,8 @@ export default function App() {
             <OrgMembersPage
               currentUserId={session.user.user_id}
               maxSeats={session.organization.max_seats}
+              orgName={session.organization.name}
+              projects={projects}
               onMembersChanged={() => void loadWorkspace()}
             />
           ) : (
@@ -330,7 +332,13 @@ export default function App() {
       );
     }
     if (view === 'optimize') {
-      return <OptimizePage project={activeProject} onNavigate={navigate} />;
+      return (
+        <OptimizePage
+          project={activeProject}
+          canRun={session.user.role === 'org_admin' || session.user.role === 'operator'}
+          onNavigate={navigate}
+        />
+      );
     }
     if (view === 'content_studio' || view === 'content') {
       return (

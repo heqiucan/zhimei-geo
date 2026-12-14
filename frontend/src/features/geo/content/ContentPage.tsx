@@ -15,6 +15,7 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Undo2,
 } from 'lucide-react';
 import { api } from '../../../api/client';
 import type { GeoProject, UserProfile, WorkflowDraftItem } from '../../../api/types';
@@ -40,17 +41,20 @@ type ReviewSubTab = 'ledger' | 'publish' | 'records';
 type InspectorTab = 'compliance' | 'facts' | 'publish' | 'activity';
 
 const STATUS_META: Record<string, { label: string; tone: 'warn' | 'good' | 'info' | 'muted' }> = {
-  draft: { label: '草稿编辑中', tone: 'muted' },
-  in_review: { label: '待合规终审', tone: 'warn' },
-  approved: { label: '已签发', tone: 'good' },
-  published: { label: '已登记发布', tone: 'info' },
+  draft: { label: '草稿', tone: 'muted' },
+  in_review: { label: '待审核', tone: 'warn' },
+  approved: { label: '审核通过', tone: 'good' },
+  published: { label: '已发布', tone: 'info' },
+  rejected: { label: '已驳回', tone: 'warn' },
 };
 
 const STATUS_FILTERS: { id: string; label: string }[] = [
   { id: 'all', label: '全部' },
-  { id: 'in_review', label: '待终审' },
-  { id: 'approved', label: '已签发' },
+  { id: 'draft', label: '草稿' },
+  { id: 'in_review', label: '待审核' },
+  { id: 'approved', label: '审核通过' },
   { id: 'published', label: '已发布' },
+  { id: 'rejected', label: '已驳回' },
 ];
 
 const fmtTime = (iso?: string | null) => (iso ? iso.slice(0, 16).replace('T', ' ') : '—');
@@ -109,6 +113,11 @@ export default function ContentPage({
   const [newPubUrl, setNewPubUrl] = useState('');
 
   const canReview = userRole === 'org_admin' || userRole === 'compliance_reviewer';
+  const canWrite = userRole === 'org_admin' || userRole === 'operator';
+  const canRevise = userRole !== 'viewer';
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState('');
+  const [comment, setComment] = useState('');
 
   useEffect(() => {
     if (section === 'studio') setActiveId('');
@@ -176,25 +185,84 @@ export default function ContentPage({
     setShowDiff(false);
     setInspectorTab('compliance');
     setActiveFindingId(null);
+    setRejecting(false);
+    setReason('');
+    setComment('');
+    setError('');
   };
 
   const replaceDraft = (updated: WorkflowDraftItem) =>
     setDrafts((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
 
-  const handleSaveRevision = async () => {
-    if (!activeDraft || !editorBody.trim()) return;
+  const runAction = async (
+    action: () => Promise<WorkflowDraftItem>,
+    done: string,
+    failed: string,
+    keepText = false
+  ) => {
     setBusy(true);
     setError('');
     try {
-      const updated = await api.createDraftRevision(project.id, activeDraft.id, { body_md: editorBody });
+      const updated = await action();
       replaceDraft(updated);
-      setEditorBody(updated.body_md);
-      notify(`已保存不可变修订版 v${updated.current_revision}。`);
+      if (!keepText) setEditorBody(updated.body_md);
+      notify(done);
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存修订版失败');
+      setError(err instanceof Error ? err.message : failed);
+      return false;
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSaveRevision = async () => {
+    if (!activeDraft || !editorBody.trim()) return;
+    // 草稿与已驳回稿件保存后仍是草稿；其它状态改了正文必须重新审核
+    const submit = !['draft', 'rejected'].includes(activeDraft.status);
+    await runAction(
+      () => api.createDraftRevision(project.id, activeDraft.id, { body_md: editorBody, submit }),
+      submit ? '已保存新版本，等待审核。' : '草稿已保存。',
+      '保存失败'
+    );
+  };
+
+  const handleSubmitReview = async () => {
+    if (!activeDraft) return;
+    await runAction(
+      () =>
+        dirty
+          ? api.createDraftRevision(project.id, activeDraft.id, { body_md: editorBody, submit: true })
+          : api.submitDraft(project.id, activeDraft.id),
+      '已提交审核。',
+      '提交失败'
+    );
+  };
+
+  const handleReject = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeDraft || reason.trim().length < 2) return;
+    const ok = await runAction(
+      () => api.rejectDraft(project.id, activeDraft.id, reason.trim()),
+      '已驳回，原因已记录。',
+      '驳回失败'
+    );
+    if (ok) {
+      setRejecting(false);
+      setReason('');
+    }
+  };
+
+  const handleComment = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeDraft || !comment.trim()) return;
+    const ok = await runAction(
+      () => api.addDraftComment(project.id, activeDraft.id, comment.trim()),
+      '评论已添加。',
+      '评论失败',
+      true
+    );
+    if (ok) setComment('');
   };
 
   const handleApprove = async () => {
@@ -207,7 +275,7 @@ export default function ContentPage({
       const approved = await api.approveWorkflowDraft(project.id, target.id);
       replaceDraft(approved);
       setEditorBody(approved.body_md);
-      notify(`已通过医美红线终审，签发 v${approved.current_revision}，审计日志已留痕。`);
+      notify(`审核通过 v${approved.current_revision}。`);
     } catch (err) {
       setError(err instanceof Error ? err.message : '签发失败');
     } finally {
@@ -245,6 +313,7 @@ export default function ContentPage({
     return (
       <AiStudioPanel
         project={project}
+        canWrite={canWrite}
         onDraftCreated={(draftId) => {
           setFocusedDraftId(draftId);
           setReviewTab('ledger');
@@ -259,12 +328,15 @@ export default function ContentPage({
   if (activeDraft) {
     const diff = showDiff ? lineDiff(activeDraft.previous_body_md || '', editorBody) : [];
     const signed = activeDraft.status === 'approved' || activeDraft.status === 'published';
-    const canSign = canReview && analysis.passed && (!signed || dirty);
+    const editable = activeDraft.status === 'draft' || activeDraft.status === 'rejected';
+    const canSign = canReview && analysis.passed && (activeDraft.status === 'in_review' || (signed && dirty));
+    const kindLabel = { comment: '评论', submit: '提交审核', approve: '审核通过', reject: '驳回' };
     const timeline = [
-      { t: activeDraft.updated_at, title: `当前修订版 v${activeDraft.current_revision}`, sub: '不可变版本链' },
-      ...(activeDraft.approved_at
-        ? [{ t: activeDraft.approved_at, title: '合规终审签发', sub: activeDraft.approved_by_name || '合规员' }]
-        : []),
+      ...activeDraft.comments.map((c) => ({
+        t: c.created_at,
+        title: `${kindLabel[c.kind]} v${c.revision}`,
+        sub: [c.author_name, c.body].filter(Boolean).join('：'),
+      })),
       ...activeDraft.publications.map((p) => ({
         t: p.published_at,
         title: `登记发布 · ${channelShort(p.channel)}`,
@@ -303,24 +375,67 @@ export default function ContentPage({
               <Copy size={14} />
               复制
             </button>
-            <button type="button" className="cp-btn" disabled={busy || !dirty} onClick={handleSaveRevision}>
-              {busy ? <Loader2 size={14} className="cp-spin" /> : <Save size={14} />}
-              存为新修订版
-            </button>
-            {canReview && (
+            {canRevise && (
+              <button type="button" className="cp-btn" disabled={busy || !dirty} onClick={handleSaveRevision}>
+                {busy ? <Loader2 size={14} className="cp-spin" /> : <Save size={14} />}
+                {editable ? '保存草稿' : signed ? '保存并重新送审' : '保存修订版'}
+              </button>
+            )}
+            {canWrite && editable && (
+              <button
+                type="button"
+                className="cp-btn primary"
+                disabled={busy || (activeDraft.status === 'rejected' && !dirty)}
+                onClick={handleSubmitReview}
+              >
+                <Send size={14} />
+                提交审核
+              </button>
+            )}
+            {canReview && (activeDraft.status === 'in_review' || activeDraft.status === 'approved') && (
+              <button type="button" className="cp-btn" disabled={busy || dirty} onClick={() => setRejecting((v) => !v)}>
+                <Undo2 size={14} />
+                驳回
+              </button>
+            )}
+            {canReview && !editable && (
               <button type="button" className="cp-btn primary" disabled={busy || !canSign} onClick={handleApprove}>
                 {busy ? <Loader2 size={14} className="cp-spin" /> : <FileCheck2 size={14} />}
-                {!analysis.passed ? '存在红线 · 禁止签发' : signed && !dirty ? '已签发' : '合规终审签发'}
+                {!analysis.passed ? '有红线，不能通过' : signed && !dirty ? '已通过' : '审核通过'}
               </button>
             )}
           </div>
         </div>
 
+        {rejecting && (
+          <form className="cp-callout neutral rv-reject" onSubmit={handleReject}>
+            <input
+              className="cp-input"
+              autoFocus
+              required
+              minLength={2}
+              maxLength={1000}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="写清楚驳回原因，作者会看到"
+              aria-label="驳回原因"
+            />
+            <button type="submit" className="cp-btn primary" disabled={busy || reason.trim().length < 2}>
+              确认驳回
+            </button>
+            <button type="button" className="cp-btn" onClick={() => setRejecting(false)}>
+              取消
+            </button>
+          </form>
+        )}
+        {activeDraft.status === 'rejected' && (
+          <div className="cp-callout danger">已驳回：{activeDraft.rejection_reason}。修改正文后可重新提交。</div>
+        )}
         {error && <div className="cp-callout danger">{error}</div>}
         {!canReview && (
           <div className="cp-callout info">
             <ShieldCheck size={15} />
-            <span>你的角色可以编辑与保存修订版，终审签发仅限「集团管理员」与「医务/法务合规员」。</span>
+            <span>审核通过和驳回仅限「集团管理员」与「医务/法务合规员」。</span>
           </div>
         )}
 
@@ -436,7 +551,7 @@ export default function ContentPage({
             {inspectorTab === 'publish' && (
               <div className="cp-inspector">
                 {activeDraft.publications.length === 0 ? (
-                  <div className="cp-empty">签发后即可在此登记官网 / 公众号 / 知乎等发布链接。</div>
+                  <div className="cp-empty">审核通过后即可在此登记官网 / 公众号 / 知乎等发布链接。</div>
                 ) : (
                   activeDraft.publications.map((p) => (
                     <a key={p.id} className="cp-pub" href={p.published_url} target="_blank" rel="noreferrer">
@@ -462,17 +577,33 @@ export default function ContentPage({
                     onChange={(e) => setNewPubUrl(e.target.value)}
                     placeholder="https://…"
                   />
-                  <button type="submit" className="cp-btn primary block" disabled={busy || !signed}>
+                  <button type="submit" className="cp-btn primary block" disabled={busy || !signed || !canWrite}>
                     <Link2 size={13} />
                     登记发布链接
                   </button>
-                  {!signed && <span className="cp-hint">仅已签发稿件可登记发布链接。</span>}
+                  {!signed && <span className="cp-hint">仅审核通过的稿件可登记发布链接。</span>}
                 </form>
               </div>
             )}
 
             {inspectorTab === 'activity' && (
               <div className="cp-inspector">
+                {canRevise && (
+                  <form className="cp-pub-form" onSubmit={handleComment}>
+                    <input
+                      className="cp-input"
+                      maxLength={1000}
+                      value={comment}
+                      onChange={(e) => setComment(e.target.value)}
+                      placeholder="写一条审校意见"
+                      aria-label="审校意见"
+                    />
+                    <button type="submit" className="cp-btn block" disabled={busy || !comment.trim()}>
+                      添加评论
+                    </button>
+                  </form>
+                )}
+                {timeline.length === 0 && <div className="cp-empty">还没有审校记录。</div>}
                 <ol className="cp-timeline">
                   {timeline.map((e, i) => (
                     <li key={i}>
@@ -502,8 +633,9 @@ export default function ContentPage({
   const next = waiting[0];
   const lanes = [
     { id: 'draft', label: '草稿', hint: '继续编辑' },
-    { id: 'in_review', label: '待合规终审', hint: '等待签发' },
-    { id: 'approved', label: '已签发', hint: '可以发布' },
+    { id: 'in_review', label: '待审核', hint: '等待审核' },
+    { id: 'rejected', label: '已驳回', hint: '修改后重提' },
+    { id: 'approved', label: '审核通过', hint: '可以发布' },
     { id: 'published', label: '已发布', hint: '已登记链接' },
   ];
   const laneOf = (status: string) => (lanes.some((l) => l.id === status) ? status : 'draft');
@@ -514,7 +646,7 @@ export default function ContentPage({
       <header className="cp-page-head">
         <div>
           <h2>内容审校与发布</h2>
-          <p>先审校、再签发，最后登记发布链接。含红线词的稿件无法签发。</p>
+          <p>提交、审核、发布。含红线词的稿件无法通过审核。</p>
         </div>
         <button type="button" className="cp-btn primary" onClick={() => onNavigate('content_studio')}>
           <Sparkles size={14} />
@@ -530,11 +662,11 @@ export default function ContentPage({
                 <strong>{next.analysis.score}</strong>
               </div>
               <div className="rv-next-text">
-                <span>下一篇要处理（共 {waiting.length} 篇未签发）</span>
+                <span>下一篇要处理（共 {waiting.length} 篇未通过）</span>
                 <h3>{next.draft.title}</h3>
                 <p>
                   {next.analysis.blocks.length
-                    ? `发现 ${next.analysis.blocks.length} 处红线，修正后才能签发`
+                    ? `发现 ${next.analysis.blocks.length} 处红线，修正后才能通过`
                     : '本地扫描未发现红线'}
                 </p>
               </div>
@@ -545,9 +677,9 @@ export default function ContentPage({
             </>
           ) : (
             <div className="rv-next-text">
-              <h3>没有待签发的稿件</h3>
+              <h3>没有待处理的稿件</h3>
               <p>
-                {kpis.approved} 篇已签发，{kpis.published} 篇已发布
+                {kpis.approved} 篇审核通过，{kpis.published} 篇已发布
               </p>
             </div>
           )}
@@ -558,7 +690,7 @@ export default function ContentPage({
         {(
           [
             ['ledger', '内容台账', drafts.length, <FileCheck2 key="a" size={14} />],
-            ['publish', '审后自动分发', undefined, <Send key="b" size={14} />],
+            ['publish', '发布计划', drafts.reduce((n, d) => n + d.publish_plans.filter((x) => x.status === 'planned').length, 0), <Send key="b" size={14} />],
             ['records', '发布回链', allPublications.length, <Link2 key="c" size={14} />],
           ] as [ReviewSubTab, string, number | undefined, ReactNode][]
         ).map(([id, label, count, icon]) => (
@@ -579,7 +711,13 @@ export default function ContentPage({
 
       {reviewTab === 'publish' ? (
         <div className="cp-fade" key="publish">
-          <AutoPublishPanel drafts={drafts} onGoReview={() => setReviewTab('ledger')} />
+          <AutoPublishPanel
+            projectId={project.id}
+            drafts={drafts}
+            canWrite={canWrite}
+            onUpdated={replaceDraft}
+            onGoReview={() => setReviewTab('ledger')}
+          />
         </div>
       ) : reviewTab === 'records' ? (
         <section className="cp-panel cp-fade" key="records">
@@ -689,7 +827,7 @@ export default function ContentPage({
                           <em>合规分 {a.score}</em>
                         </div>
                         {(lane.id === 'approved' || lane.id === 'published') && (
-                          <i aria-hidden>{lane.id === 'approved' ? '签发' : '发布'}</i>
+                          <i aria-hidden>{lane.id === 'approved' ? '通过' : '发布'}</i>
                         )}
                       </button>
                     ))}

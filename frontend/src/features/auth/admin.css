@@ -158,3 +158,11 @@
 }
 
 [data-theme='light'] .adm-page { --soft-text: #483f63; }
+
+.adm-org { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.adm-org strong { margin-left: 12px; font-size: 16px; }
+.adm-org form { display: flex; gap: 8px; flex-wrap: wrap; width: 100%; }
+.adm-org input { flex: 1; min-width: 200px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; }
+.adm-scope { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+.adm-scope label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.adm-clinic.off { opacity: .65; }

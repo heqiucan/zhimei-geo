@@ -4,6 +4,7 @@ import {
   Cpu,
   Layers,
   Plus,
+  ScanSearch,
 } from 'lucide-react';
 import { api } from '../../../api/client';
 import type {
@@ -19,17 +20,19 @@ import { useGeoStore } from '../../../shared/geoStore';
 import AgentStudio from './AgentStudio';
 import GatewayPanel from './GatewayPanel';
 import DiagnosisTaskQueue from './DiagnosisTaskQueue';
+import DiagnosisPanel from './DiagnosisPanel';
 import './optimize.css';
-type OptimizeSubTab = 'tasks' | 'agents' | 'gateway';
+type OptimizeSubTab = 'diagnosis' | 'tasks' | 'agents' | 'gateway';
 
 interface OptimizePageProps {
   project: GeoProject;
+  canRun: boolean;
   onNavigate: (tab: GeoTab) => void;
 }
 
-export default function OptimizePage({ project, onNavigate }: OptimizePageProps) {
+export default function OptimizePage({ project, canRun, onNavigate }: OptimizePageProps) {
   const { setFocusedDraftId, notify } = useGeoStore();
-  const [subTab, setSubTab] = useState<OptimizeSubTab>('tasks');
+  const [subTab, setSubTab] = useState<OptimizeSubTab>('diagnosis');
   const [tasks, setTasks] = useState<WorkflowTaskItem[]>([]);
   const [questions, setQuestions] = useState<GeoQuestionItem[]>([]);
   const [statusInfo, setStatusInfo] = useState<WorkflowStatusResponse | null>(null);
@@ -126,7 +129,7 @@ export default function OptimizePage({ project, onNavigate }: OptimizePageProps)
         <button
           type="button"
           className="btn primary"
-          disabled={questions.length === 0}
+          disabled={!canRun || questions.length === 0}
           onClick={() => setShowCreate(true)}
         >
           <Plus size={15} />
@@ -138,7 +141,8 @@ export default function OptimizePage({ project, onNavigate }: OptimizePageProps)
           active={subTab}
           onChange={setSubTab}
           items={[
-            { id: 'tasks', label: '诊断任务队列', count: tasks.length, icon: <Bot size={14} /> },
+            { id: 'diagnosis', label: '品牌诊断', icon: <ScanSearch size={14} /> },
+            { id: 'tasks', label: '优化任务队列', count: tasks.length, icon: <Bot size={14} /> },
             { id: 'agents', label: 'Agent 团队', count: 5, icon: <Layers size={14} /> },
             { id: 'gateway', label: '模型网关与额度', icon: <Cpu size={14} /> },
           ]}
@@ -150,7 +154,19 @@ export default function OptimizePage({ project, onNavigate }: OptimizePageProps)
         </div>
       )}
 
-      {subTab === 'agents' ? (
+      {subTab === 'diagnosis' ? (
+        <DiagnosisPanel
+          project={project}
+          questions={questions}
+          canRun={canRun}
+          onNavigate={onNavigate}
+          onOptimize={(id) => {
+            if (!canRun) return notify('你的角色不能创建优化任务。');
+            if (id) setQuestionId(id);
+            setShowCreate(true);
+          }}
+        />
+      ) : subTab === 'agents' ? (
         <AgentStudio project={project} modelRoutes={statusInfo?.model_routes} onNavigate={onNavigate} />
       ) : subTab === 'gateway' ? (
         <GatewayPanel project={project} />

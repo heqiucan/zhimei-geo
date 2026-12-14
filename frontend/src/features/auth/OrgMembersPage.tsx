@@ -1,17 +1,19 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Plus, UserPlus } from 'lucide-react';
 import { api } from '../../api/client';
-import type { MemberItem } from '../../api/types';
+import type { GeoProject, MemberItem } from '../../api/types';
 import { roleLabels } from '../../app/navigation';
 import { SideDrawer } from '../../shared/geoComponents';
 
 interface OrgMembersPageProps {
   currentUserId: string;
   maxSeats: number;
+  orgName: string;
+  projects: GeoProject[];
   onMembersChanged: () => void;
 }
 
-export default function OrgMembersPage({ currentUserId, maxSeats, onMembersChanged }: OrgMembersPageProps) {
+export default function OrgMembersPage({ currentUserId, maxSeats, orgName, projects, onMembersChanged }: OrgMembersPageProps) {
   const [members, setMembers] = useState<MemberItem[]>([]);
   const [error, setError] = useState('');
   const [email, setEmail] = useState('');
@@ -24,6 +26,8 @@ export default function OrgMembersPage({ currentUserId, maxSeats, onMembersChang
   const [roleFilter, setRoleFilter] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [confirmId, setConfirmId] = useState('');
+  const [editing, setEditing] = useState<MemberItem | null>(null);
+  const [orgDraft, setOrgDraft] = useState<string | null>(null);
 
   const load = async () => {
     try {
@@ -71,6 +75,43 @@ export default function OrgMembersPage({ currentUserId, maxSeats, onMembersChang
     }
   };
 
+  const handleEdit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!editing) return;
+    setSaving(true);
+    setError('');
+    try {
+      await api.updateMember(editing.membership_id, {
+        full_name: editing.full_name,
+        role: editing.role,
+        allowed_project_ids: editing.allowed_project_ids ?? [],
+      });
+      setEditing(null);
+      await load();
+      onMembersChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存成员失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveOrg = async (event: FormEvent) => {
+    event.preventDefault();
+    if (orgDraft === null) return;
+    setError('');
+    try {
+      await api.updateOrganization(orgDraft);
+      setOrgDraft(null);
+      onMembersChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存企业名称失败');
+    }
+  };
+
+  const scopeText = (ids?: string[]) =>
+    !ids?.length ? '全部院区' : ids.map((id) => projects.find((p) => p.id === id)?.name || id).join('、');
+
   const active = members.filter((m) => m.is_active);
   const inactive = members.filter((m) => !m.is_active);
   const free = Math.max(0, maxSeats - active.length);
@@ -90,7 +131,31 @@ export default function OrgMembersPage({ currentUserId, maxSeats, onMembersChang
 
   return (
     <>
-      {error && !adding && (
+      <section className="card adm-org">
+        {orgDraft === null ? (
+          <>
+            <div>
+              <span className="muted">企业名称</span>
+              <strong>{orgName}</strong>
+            </div>
+            <button type="button" className="btn" onClick={() => setOrgDraft(orgName)}>
+              修改
+            </button>
+          </>
+        ) : (
+          <form onSubmit={saveOrg}>
+            <input aria-label="企业名称" autoFocus required minLength={2} maxLength={120} value={orgDraft} onChange={(e) => setOrgDraft(e.target.value)} />
+            <button type="submit" className="btn primary">
+              保存
+            </button>
+            <button type="button" className="btn" onClick={() => setOrgDraft(null)}>
+              取消
+            </button>
+          </form>
+        )}
+      </section>
+
+      {error && !adding && !editing && (
         <div className="alert error" role="alert">
           {error}
         </div>
@@ -176,7 +241,19 @@ export default function OrgMembersPage({ currentUserId, maxSeats, onMembersChang
               <dd>{roleLabels[selected.role] || selected.role}</dd>
               <dt>状态</dt>
               <dd>{selected.is_active ? '可用' : '已停用'}</dd>
+              <dt>授权院区</dt>
+              <dd>{selected.role === 'org_admin' ? '全部院区' : scopeText(selected.allowed_project_ids)}</dd>
             </dl>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setError('');
+                setEditing(selected);
+              }}
+            >
+              编辑资料与权限
+            </button>
             {selected.user_id === currentUserId ? (
               <p className="muted">这是你当前登录的账号</p>
             ) : confirmId === selected.membership_id ? (
@@ -201,6 +278,60 @@ export default function OrgMembersPage({ currentUserId, maxSeats, onMembersChang
           </aside>
         )}
       </div>
+
+      {editing && (
+        <SideDrawer title="编辑成员" subtitle={editing.email} onClose={() => setEditing(null)}>
+          {error && <div className="alert error">{error}</div>}
+          <form onSubmit={handleEdit} className="adm-form">
+            <div className="field">
+              <label htmlFor="adm-edit-name">姓名</label>
+              <input id="adm-edit-name" required maxLength={80} value={editing.full_name} onChange={(e) => setEditing({ ...editing, full_name: e.target.value })} />
+            </div>
+            <div className="field">
+              <label htmlFor="adm-edit-role">角色</label>
+              <select
+                id="adm-edit-role"
+                value={editing.role}
+                disabled={editing.user_id === currentUserId}
+                onChange={(e) => setEditing({ ...editing, role: e.target.value as MemberItem['role'] })}
+              >
+                {Object.entries(roleLabels).map(([id, label]) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              {editing.user_id === currentUserId && <span className="muted">不能修改自己的角色</span>}
+            </div>
+            {editing.role !== 'org_admin' && (
+              <fieldset className="adm-scope">
+                <legend>授权院区（全不勾选表示全部院区）</legend>
+                {projects.map((p) => {
+                  const ids = editing.allowed_project_ids ?? [];
+                  return (
+                    <label key={p.id}>
+                      <input
+                        type="checkbox"
+                        checked={ids.includes(p.id)}
+                        onChange={() =>
+                          setEditing({
+                            ...editing,
+                            allowed_project_ids: ids.includes(p.id) ? ids.filter((x) => x !== p.id) : [...ids, p.id],
+                          })
+                        }
+                      />
+                      {p.name}
+                    </label>
+                  );
+                })}
+              </fieldset>
+            )}
+            <button type="submit" className="btn primary" disabled={saving}>
+              {saving ? '保存中...' : '保存'}
+            </button>
+          </form>
+        </SideDrawer>
+      )}
 
       {adding && (
         <SideDrawer title="添加成员" subtitle="停用的账号历史操作仍保留在审计日志中" onClose={() => setAdding(false)}>

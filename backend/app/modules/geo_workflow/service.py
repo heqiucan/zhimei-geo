@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.app.core.audit import record_audit
@@ -25,7 +25,9 @@ from backend.app.core.models import (
     GeoObservation,
     GeoProject,
     GeoPublication,
+    GeoPublishPlan,
     GeoQuestion,
+    GeoReviewComment,
     GeoTask,
     GeoTaskEvent,
     KnowledgeSource,
@@ -37,10 +39,16 @@ from backend.app.domain_packs.loader import load_domain_pack
 from backend.app.infra.guardrails.engine import scan_medical_text
 from backend.app.infra.model_gateway.gateway import ModelGatewayError, call_tiered_model, describe_routes
 from backend.app.modules.geo_workflow.schemas import (
+    CommentCreateRequest,
+    DraftCreateRequest,
     DraftItem,
     DraftRevisionCreateRequest,
     PublicationCreateRequest,
     PublicationItem,
+    PublishPlanCreateRequest,
+    PublishPlanItem,
+    RejectRequest,
+    ReviewCommentItem,
     TaskCreateRequest,
     TaskEventItem,
     TaskItem,
@@ -61,6 +69,49 @@ def _get_project(db: Session, current: CurrentUser, project_id: str) -> GeoProje
     if project is None or not current.can_access_project(project.id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到对应 GEO 项目。")
     return project
+
+
+def _ensure_project_active(project: GeoProject) -> None:
+    if project.status == "archived":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该院区项目已停用，请先重新启用。")
+
+
+def _get_draft(db: Session, current: CurrentUser, project: GeoProject, draft_id: str) -> GeoDraft:
+    draft = db.scalar(
+        select(GeoDraft).where(
+            GeoDraft.id == draft_id,
+            GeoDraft.org_id == current.org_id,
+            GeoDraft.project_id == project.id,
+        ).with_for_update()
+    )
+    if draft is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到对应内容草稿。")
+    return draft
+
+
+def _add_comment(db: Session, current: CurrentUser, draft: GeoDraft, kind: str, body: str = "") -> None:
+    db.add(
+        GeoReviewComment(
+            org_id=current.org_id,
+            draft_id=draft.id,
+            revision=draft.current_revision,
+            kind=kind,
+            body=body.strip(),
+            author_id=current.user_id,
+        )
+    )
+
+
+def _cancel_open_plans(db: Session, draft: GeoDraft) -> None:
+    """Plans belong to an approved revision; any change of content or verdict voids them."""
+    for plan in db.scalars(
+        select(GeoPublishPlan).where(GeoPublishPlan.draft_id == draft.id, GeoPublishPlan.status == "planned")
+    ).all():
+        plan.status = "cancelled"
+
+
+def _one_draft(db: Session, current: CurrentUser, project_id: str, draft_id: str) -> DraftItem:
+    return [d for d in list_drafts(db, current, project_id)[0] if d.id == draft_id][0]
 
 
 def _approved_fact_snapshots(db: Session, org_id: str, project_id: str) -> list[dict]:
@@ -187,6 +238,7 @@ def create_task(
     db: Session, current: CurrentUser, project_id: str, payload: TaskCreateRequest
 ) -> TaskItem:
     project = _get_project(db, current, project_id)
+    _ensure_project_active(project)
     q = db.scalar(
         select(GeoQuestion).where(
             GeoQuestion.id == payload.question_id,
@@ -453,19 +505,37 @@ def run_task_pipeline(
 
     return {
         "task": [t for t in list_tasks(db, current, project_id) if t.id == task.id][0],
-        "draft": [d for d in list_drafts(db, current, project_id) if d.id == draft.id][0],
+        "draft": _one_draft(db, current, project_id, draft.id),
     }
 
 
-def list_drafts(db: Session, current: CurrentUser, project_id: str) -> list[DraftItem]:
+def list_drafts(
+    db: Session,
+    current: CurrentUser,
+    project_id: str,
+    *,
+    status_filter: str | None = None,
+    channel: str | None = None,
+    q: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> tuple[list[DraftItem], int]:
+    """Return (page of drafts, total matching the filters)."""
     project = _get_project(db, current, project_id)
-    drafts = db.scalars(
-        select(GeoDraft)
-        .where(GeoDraft.org_id == current.org_id, GeoDraft.project_id == project.id)
-        .order_by(GeoDraft.updated_at.desc())
-    ).all()
+    conditions = [GeoDraft.org_id == current.org_id, GeoDraft.project_id == project.id]
+    if status_filter:
+        conditions.append(GeoDraft.status == status_filter)
+    if channel:
+        conditions.append(GeoDraft.channel == channel)
+    if q and q.strip():
+        conditions.append(GeoDraft.title.icontains(q.strip(), autoescape=True))
+    total = db.scalar(select(func.count(GeoDraft.id)).where(*conditions)) or 0
+    stmt = select(GeoDraft).where(*conditions).order_by(GeoDraft.updated_at.desc()).offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    drafts = db.scalars(stmt).all()
     if not drafts:
-        return []
+        return [], total
 
     draft_ids = [d.id for d in drafts]
     revisions = db.scalars(
@@ -486,12 +556,23 @@ def list_drafts(db: Session, current: CurrentUser, project_id: str) -> list[Draf
     for p in pubs:
         pub_by_draft[p.draft_id].append(p)
 
-    approver_ids = {r.approved_by for r in revisions if r.approved_by}
+    comments = db.scalars(
+        select(GeoReviewComment)
+        .where(GeoReviewComment.org_id == current.org_id, GeoReviewComment.draft_id.in_(draft_ids))
+        .order_by(GeoReviewComment.created_at.asc())
+    ).all()
+    plans = db.scalars(
+        select(GeoPublishPlan)
+        .where(GeoPublishPlan.org_id == current.org_id, GeoPublishPlan.draft_id.in_(draft_ids))
+        .order_by(GeoPublishPlan.scheduled_at.asc())
+    ).all()
+
+    user_ids = {r.approved_by for r in revisions if r.approved_by} | {c.author_id for c in comments if c.author_id}
     names = {}
-    if approver_ids:
+    if user_ids:
         names = {
             uid: name
-            for uid, name in db.execute(select(User.id, User.full_name).where(User.id.in_(approver_ids))).all()
+            for uid, name in db.execute(select(User.id, User.full_name).where(User.id.in_(user_ids))).all()
         }
 
     items: list[DraftItem] = []
@@ -528,10 +609,39 @@ def list_drafts(db: Session, current: CurrentUser, project_id: str) -> list[Draf
                     )
                     for p in pub_by_draft.get(d.id, [])
                 ],
+                comments=[
+                    ReviewCommentItem(
+                        id=c.id,
+                        revision=c.revision,
+                        kind=c.kind,
+                        body=c.body,
+                        author_name=names.get(c.author_id) if c.author_id else None,
+                        created_at=_aware_utc(c.created_at).isoformat(),
+                    )
+                    for c in comments
+                    if c.draft_id == d.id
+                ],
+                publish_plans=[
+                    PublishPlanItem(
+                        id=p.id,
+                        channel=p.channel,
+                        scheduled_at=_aware_utc(p.scheduled_at).isoformat(),
+                        note=p.note,
+                        status=p.status,
+                        created_at=_aware_utc(p.created_at).isoformat(),
+                    )
+                    for p in plans
+                    if p.draft_id == d.id
+                ],
+                rejection_reason=next(
+                    (c.body for c in reversed(comments) if c.draft_id == d.id and c.kind == "reject"), None
+                )
+                if d.status == "rejected"
+                else None,
                 updated_at=d.updated_at.isoformat(),
             )
         )
-    return items
+    return items, total
 
 
 def create_draft_revision(
@@ -566,7 +676,8 @@ def create_draft_revision(
     if payload.channel:
         draft.channel = payload.channel.strip()
     draft.current_revision = next_rev_num
-    draft.status = "in_review"
+    draft.status = "in_review" if payload.submit else "draft"
+    _cancel_open_plans(db, draft)
 
     rev = GeoDraftRevision(
         org_id=current.org_id,
@@ -579,6 +690,8 @@ def create_draft_revision(
     )
     db.add(rev)
     db.flush()
+    if payload.submit:
+        _add_comment(db, current, draft, "submit")
     record_audit(
         db,
         org_id=current.org_id,
@@ -589,7 +702,7 @@ def create_draft_revision(
         detail={"draft_id": draft.id, "revision": next_rev_num, "passed": guardrail_report["passed"]},
     )
     db.commit()
-    return [d for d in list_drafts(db, current, project_id) if d.id == draft.id][0]
+    return _one_draft(db, current, project_id, draft.id)
 
 
 def approve_draft(
@@ -601,10 +714,13 @@ def approve_draft(
             GeoDraft.id == draft_id,
             GeoDraft.org_id == current.org_id,
             GeoDraft.project_id == project.id,
-        )
+        ).with_for_update()
     )
     if draft is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到对应内容草稿。")
+
+    if draft.status != "in_review":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="仅「待审核」状态的稿件可以审核通过。")
 
     latest = db.scalar(
         select(GeoDraftRevision).where(
@@ -628,6 +744,7 @@ def approve_draft(
     latest.approved_by = current.user_id
     latest.approved_at = utc_now()
     draft.status = "approved"
+    _add_comment(db, current, draft, "approve")
 
     linked_tasks = db.scalars(
         select(GeoTask).where(GeoTask.org_id == current.org_id, GeoTask.draft_id == draft.id)
@@ -654,7 +771,7 @@ def approve_draft(
         detail={"draft_id": draft.id, "revision": latest.revision},
     )
     db.commit()
-    return [d for d in list_drafts(db, current, project_id) if d.id == draft.id][0]
+    return _one_draft(db, current, project_id, draft.id)
 
 
 def record_publication(
@@ -670,7 +787,7 @@ def record_publication(
             GeoDraft.id == draft_id,
             GeoDraft.org_id == current.org_id,
             GeoDraft.project_id == project.id,
-        )
+        ).with_for_update()
     )
     if draft is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到对应内容草稿。")
@@ -679,6 +796,16 @@ def record_publication(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="仅已通过合规终审签发的内容才允许登记外部发布链接。",
         )
+    published_url = payload.published_url.strip()
+    already = db.scalar(
+        select(GeoPublication.id).where(
+            GeoPublication.draft_id == draft.id,
+            GeoPublication.channel == payload.channel,
+            GeoPublication.published_url == published_url,
+        )
+    )
+    if already is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该渠道下已登记过相同的发布链接。")
 
     latest = db.scalar(
         select(GeoDraftRevision).where(
@@ -698,6 +825,14 @@ def record_publication(
     )
     db.add(pub)
     draft.status = "published"
+    for plan in db.scalars(
+        select(GeoPublishPlan).where(
+            GeoPublishPlan.draft_id == draft.id,
+            GeoPublishPlan.channel == payload.channel,
+            GeoPublishPlan.status == "planned",
+        )
+    ).all():
+        plan.status = "done"
     db.flush()
     record_audit(
         db,
@@ -709,12 +844,12 @@ def record_publication(
         detail={"draft_id": draft.id, "channel": pub.channel, "url": pub.published_url},
     )
     db.commit()
-    return [d for d in list_drafts(db, current, project_id) if d.id == draft.id][0]
+    return _one_draft(db, current, project_id, draft.id)
 
 
 def workflow_status_summary(db: Session, current: CurrentUser, project_id: str) -> dict:
     tasks = list_tasks(db, current, project_id)
-    drafts = list_drafts(db, current, project_id)
+    drafts, _ = list_drafts(db, current, project_id)
     return {
         "implementation_status": "implemented",
         "project_id": project_id,
@@ -724,3 +859,209 @@ def workflow_status_summary(db: Session, current: CurrentUser, project_id: str) 
         "pending_review_drafts": sum(1 for d in drafts if d.status in ("draft", "in_review")),
         "model_routes": describe_routes(),
     }
+
+
+def create_draft(db: Session, current: CurrentUser, project_id: str, payload: DraftCreateRequest) -> DraftItem:
+    """Save hand-written or edited studio content without calling any model."""
+    project = _get_project(db, current, project_id)
+    _ensure_project_active(project)
+    question = db.scalar(
+        select(GeoQuestion).where(
+            GeoQuestion.id == payload.question_id,
+            GeoQuestion.org_id == current.org_id,
+            GeoQuestion.project_id == project.id,
+        )
+    )
+    if question is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到对应目标问题。")
+
+    # Snapshot in the order the caller picked, so [1][2] citations keep their meaning.
+    by_id = {f["source_id"]: f for f in _approved_fact_snapshots(db, current.org_id, project.id)}
+    facts = [by_id[sid] for sid in payload.source_ids if sid in by_id]
+    report = scan_medical_text(payload.body_md, domain_id=project.domain_pack_id)
+
+    draft = GeoDraft(
+        org_id=current.org_id,
+        project_id=project.id,
+        question_id=question.id,
+        template_type=payload.template_type,
+        channel=payload.channel,
+        title=payload.title.strip(),
+        current_revision=1,
+        status="in_review" if payload.submit else "draft",
+    )
+    db.add(draft)
+    db.flush()
+    db.add(
+        GeoDraftRevision(
+            org_id=current.org_id,
+            draft_id=draft.id,
+            revision=1,
+            body_md=payload.body_md,
+            source_snapshots=facts,
+            guardrail_report=report,
+            created_by=current.user_id,
+        )
+    )
+    if payload.submit:
+        _add_comment(db, current, draft, "submit")
+    record_audit(
+        db,
+        org_id=current.org_id,
+        actor_user_id=current.user_id,
+        action="geo_draft.created",
+        target_type="geo_draft",
+        target_id=draft.id,
+        detail={"status": draft.status, "passed": report["passed"]},
+    )
+    db.commit()
+    return _one_draft(db, current, project_id, draft.id)
+
+
+def submit_draft(db: Session, current: CurrentUser, project_id: str, draft_id: str) -> DraftItem:
+    project = _get_project(db, current, project_id)
+    draft = _get_draft(db, current, project, draft_id)
+    if draft.status != "draft":
+        detail = (
+            "已驳回的稿件需修改并保存新版本后再提交。"
+            if draft.status == "rejected"
+            else "仅「草稿」状态的稿件可以提交审核。"
+        )
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+    draft.status = "in_review"
+    _add_comment(db, current, draft, "submit")
+    record_audit(
+        db,
+        org_id=current.org_id,
+        actor_user_id=current.user_id,
+        action="geo_draft.submitted",
+        target_type="geo_draft",
+        target_id=draft.id,
+    )
+    db.commit()
+    return _one_draft(db, current, project_id, draft.id)
+
+
+def reject_draft(
+    db: Session, current: CurrentUser, project_id: str, draft_id: str, payload: RejectRequest
+) -> DraftItem:
+    project = _get_project(db, current, project_id)
+    draft = _get_draft(db, current, project, draft_id)
+    if draft.status not in ("in_review", "approved"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="仅「待审核」或尚未发布的「审核通过」稿件可以驳回。"
+        )
+    reason = payload.reason.strip()
+    if len(reason) < 2:
+        raise HTTPException(status_code=422, detail="请填写驳回原因。")
+
+    latest = db.scalar(
+        select(GeoDraftRevision).where(
+            GeoDraftRevision.draft_id == draft.id,
+            GeoDraftRevision.revision == draft.current_revision,
+        )
+    )
+    if latest is not None:
+        latest.approved_by = None
+        latest.approved_at = None
+    draft.status = "rejected"
+    _cancel_open_plans(db, draft)
+    _add_comment(db, current, draft, "reject", reason)
+    for task in db.scalars(
+        select(GeoTask).where(GeoTask.org_id == current.org_id, GeoTask.draft_id == draft.id)
+    ).all():
+        task.status = "awaiting_review"
+        _add_event(
+            db,
+            org_id=current.org_id,
+            task_id=task.id,
+            agent_name="HumanReview",
+            step_index=5,
+            event_status="warn",
+            summary=f"审校员 {current.full_name} 驳回草稿 v{draft.current_revision}：{reason}",
+        )
+    record_audit(
+        db,
+        org_id=current.org_id,
+        actor_user_id=current.user_id,
+        action="geo_draft.rejected",
+        target_type="geo_draft",
+        target_id=draft.id,
+        detail={"revision": draft.current_revision, "reason": reason},
+    )
+    db.commit()
+    return _one_draft(db, current, project_id, draft.id)
+
+
+def add_review_comment(
+    db: Session, current: CurrentUser, project_id: str, draft_id: str, payload: CommentCreateRequest
+) -> DraftItem:
+    project = _get_project(db, current, project_id)
+    draft = _get_draft(db, current, project, draft_id)
+    if not payload.body.strip():
+        raise HTTPException(status_code=422, detail="评论内容不能为空。")
+    _add_comment(db, current, draft, "comment", payload.body)
+    db.commit()
+    return _one_draft(db, current, project_id, draft.id)
+
+
+def create_publish_plan(
+    db: Session, current: CurrentUser, project_id: str, draft_id: str, payload: PublishPlanCreateRequest
+) -> DraftItem:
+    project = _get_project(db, current, project_id)
+    draft = _get_draft(db, current, project, draft_id)
+    if draft.status not in ("approved", "published"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="仅审核通过的内容可以安排发布。")
+    when = _aware_utc(payload.scheduled_at)
+    if when <= utc_now():
+        raise HTTPException(status_code=422, detail="计划发布时间必须晚于当前时间。")
+    plan = GeoPublishPlan(
+        org_id=current.org_id,
+        draft_id=draft.id,
+        channel=payload.channel,
+        scheduled_at=when,
+        note=payload.note.strip(),
+        created_by=current.user_id,
+    )
+    db.add(plan)
+    db.flush()
+    record_audit(
+        db,
+        org_id=current.org_id,
+        actor_user_id=current.user_id,
+        action="geo_publish_plan.created",
+        target_type="geo_publish_plan",
+        target_id=plan.id,
+        detail={"draft_id": draft.id, "channel": plan.channel},
+    )
+    db.commit()
+    return _one_draft(db, current, project_id, draft.id)
+
+
+def cancel_publish_plan(
+    db: Session, current: CurrentUser, project_id: str, draft_id: str, plan_id: str
+) -> DraftItem:
+    project = _get_project(db, current, project_id)
+    draft = _get_draft(db, current, project, draft_id)
+    plan = db.scalar(
+        select(GeoPublishPlan).where(
+            GeoPublishPlan.id == plan_id,
+            GeoPublishPlan.draft_id == draft.id,
+            GeoPublishPlan.org_id == current.org_id,
+        )
+    )
+    if plan is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到对应发布计划。")
+    if plan.status != "planned":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该发布计划已结束，无法取消。")
+    plan.status = "cancelled"
+    record_audit(
+        db,
+        org_id=current.org_id,
+        actor_user_id=current.user_id,
+        action="geo_publish_plan.cancelled",
+        target_type="geo_publish_plan",
+        target_id=plan.id,
+    )
+    db.commit()
+    return _one_draft(db, current, project_id, draft.id)

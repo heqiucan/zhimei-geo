@@ -154,3 +154,6 @@
   .rp-page .rp-bar i, .rp-page .bar-fill { animation: none; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .rp-page .subtab-bar { display: none; }
 }
+
+.rp-page .rp-range { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rp-page .rp-range input { padding: 7px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; }
