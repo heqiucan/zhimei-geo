@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CircleDashed,
   MinusCircle,
   ShieldAlert,
@@ -173,13 +175,22 @@ export default function ComplianceInspector({
   onSelect,
   onApply,
   onApplyAll,
+  defaultChecklistCollapsed = false,
+  backendScanBadge,
 }: {
   analysis: ComplianceAnalysis;
   activeId?: string | null;
   onSelect?: (f: Finding) => void;
   onApply?: (f: Finding) => void;
   onApplyAll?: () => void;
+  defaultChecklistCollapsed?: boolean;
+  backendScanBadge?: {
+    status: 'idle' | 'scanning' | 'passed' | 'blocked' | 'error';
+    blockCount?: number;
+    message?: string;
+  };
 }) {
+  const [checklistOpen, setChecklistOpen] = useState(!defaultChecklistCollapsed);
   const empty = analysis.grade === 'empty';
   const shown = useCountUp(empty ? 0 : analysis.score);
   const fixable = analysis.blocks.filter((f) => f.suggestion).length;
@@ -216,23 +227,42 @@ export default function ComplianceInspector({
             <b>{analysis.stats.citations}</b>事实引用
           </span>
         </div>
+        {backendScanBadge && backendScanBadge.status !== 'idle' && (
+          <div className={`st-backend-badge ${backendScanBadge.status}`}>
+            {backendScanBadge.status === 'scanning'
+              ? '后端护栏复核中…'
+              : backendScanBadge.status === 'passed'
+                ? '后端护栏复核通过（0 拦截）'
+                : backendScanBadge.status === 'blocked'
+                  ? `后端护栏拦截：${backendScanBadge.blockCount ?? 0} 处红线/隐私`
+                  : backendScanBadge.message || '后端护栏复核暂不可用（当前仅本地扫描）'}
+          </div>
+        )}
       </div>
 
       {onApplyAll && analysis.blocks.length > 0 && (
         <button type="button" className="cp-btn primary block" disabled={fixable === 0} onClick={onApplyAll}>
           <Wand2 size={14} />
-          {fixable > 0 ? `一键合规改写（${fixable} 处红线）` : '红线需人工改写'}
+          {fixable > 0 ? `预览规则改写 Diff（${fixable} 处红线）` : '红线需人工改写'}
         </button>
       )}
 
       <div className="cp-section">
-        <div className="cp-section-title">
-          签发就绪度
-          <span className="cp-section-aside">
-            {ready}/{applicable.length}
+        <button
+          type="button"
+          className="st-collapse-head"
+          aria-expanded={checklistOpen}
+          onClick={() => setChecklistOpen((v) => !v)}
+        >
+          <span className="cp-section-title">
+            签发就绪度
+            <span className="cp-section-aside">
+              {ready}/{applicable.length}
+            </span>
           </span>
-        </div>
-        <ReadinessChecklist items={analysis.checklist} />
+          {checklistOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        </button>
+        {checklistOpen && <ReadinessChecklist items={analysis.checklist} />}
       </div>
 
       <div className="cp-section">
@@ -240,7 +270,7 @@ export default function ComplianceInspector({
           风险明细<span className="cp-count">{analysis.findings.length}</span>
         </div>
         {empty ? (
-          <p className="cp-hint">输入或粘贴内容后，将在此列出命中的红线词与改写建议。</p>
+          <p className="cp-hint">在左侧大画布起草或粘贴内容后，将在此列出命中的红线词与改写建议。</p>
         ) : (
           <FindingList findings={analysis.findings} activeId={activeId} onSelect={onSelect} onApply={onApply} />
         )}
