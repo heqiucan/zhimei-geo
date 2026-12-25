@@ -198,10 +198,21 @@ def agents_overview(
 @router.get("/agents/grounding/preview")
 def grounding_preview(
     project_id: str,
+    question_id: str | None = Query(default=None, max_length=64),
     current: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    return agents.preview_grounding_facts(db, current, project_id)
+    return agents.preview_grounding_facts(db, current, project_id, question_id)
+
+
+@router.get("/tasks/{task_id}/grounding")
+def task_grounding(
+    project_id: str,
+    task_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    return agents.task_grounding(db, current, project_id, task_id)
 
 
 @router.post("/agents/compliance/scan")
@@ -212,6 +223,26 @@ def compliance_try_scan(
     db: Session = Depends(get_db),
 ) -> dict:
     return agents.try_compliance_scan(db, current, project_id, payload.text)
+
+
+@router.get("/agents/diagnosis/preview")
+def diagnosis_preview(
+    project_id: str,
+    question_id: str | None = Query(default=None, max_length=36),
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    return agents.preview_diagnosis(db, current, project_id, question_id)
+
+
+@router.get("/agents/tasks/{task_id}/trace")
+def task_trace(
+    project_id: str,
+    task_id: str,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    return agents.task_trace(db, current, project_id, task_id)
 
 
 @router.get("/gateway")

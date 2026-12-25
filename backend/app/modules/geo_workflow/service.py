@@ -11,13 +11,15 @@ Core invariants:
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import logging
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.app.core.audit import record_audit
+from backend.app.core.config import get_settings
 from backend.app.core.database import utc_now
 from backend.app.core.models import (
     GeoDraft,
@@ -38,6 +40,8 @@ from backend.app.core.security import CurrentUser
 from backend.app.domain_packs.loader import load_domain_pack
 from backend.app.infra.guardrails.engine import scan_medical_text
 from backend.app.infra.model_gateway.gateway import ModelGatewayError, call_tiered_model, describe_routes
+from backend.app.modules.geo_workflow import pipeline_logic as logic
+from backend.app.modules.geo_workflow import grounding
 from backend.app.modules.geo_workflow.schemas import (
     CommentCreateRequest,
     DraftCreateRequest,
@@ -54,6 +58,15 @@ from backend.app.modules.geo_workflow.schemas import (
     TaskItem,
     TaskRunRequest,
 )
+
+
+logger = logging.getLogger(__name__)
+
+# Task states from which a pipeline run may (re)start. awaiting_review/completed are NOT here:
+# re-running them would silently create a duplicate draft and burn tokens.
+RUNNABLE_TASK_STATUSES = frozenset({"queued", "blocked_missing_facts", "failed", "paused"})
+STALE_RUNNING_AFTER = timedelta(minutes=10)
+MAX_PROMPT_FACTS = 12
 
 
 def _aware_utc(dt: datetime | None) -> datetime | None:
@@ -115,45 +128,24 @@ def _one_draft(db: Session, current: CurrentUser, project_id: str, draft_id: str
 
 
 def _approved_fact_snapshots(db: Session, org_id: str, project_id: str) -> list[dict]:
-    sources = db.scalars(
-        select(KnowledgeSource).where(
-            KnowledgeSource.org_id == org_id,
-            KnowledgeSource.project_id == project_id,
-            KnowledgeSource.is_archived.is_(False),
+    """Every currently valid fact of the project (used when a human picks sources by hand)."""
+    facts = []
+    for f in grounding.collect_pool(db, org_id, project_id)["valid"]:
+        exp = f.get("expires_at")
+        facts.append(
+            {
+                "source_id": f["source_id"],
+                "version_id": f["version_id"],
+                "title": f["title"],
+                "category": f["category"],
+                "version": f["version"],
+                "approval_number": f["approval_number"],
+                "excerpt": f["excerpt"],
+                "content_sha256": grounding._sha(f["excerpt"] or ""),
+                "expires_at": exp.isoformat() if exp else None,
+            }
         )
-    ).all()
-    if not sources:
-        return []
-    src_map = {s.id: s for s in sources}
-    versions = db.scalars(
-        select(KnowledgeSourceVersion)
-        .where(
-            KnowledgeSourceVersion.org_id == org_id,
-            KnowledgeSourceVersion.source_id.in_(list(src_map.keys())),
-            KnowledgeSourceVersion.status == "approved",
-        )
-        .order_by(KnowledgeSourceVersion.version.desc())
-    ).all()
-
-    now = utc_now()
-    picked_by_source: dict[str, dict] = {}
-    for v in versions:
-        if v.source_id in picked_by_source:
-            continue
-        exp = _aware_utc(v.expires_at)
-        if exp is not None and exp < now:
-            continue
-        src = src_map[v.source_id]
-        picked_by_source[v.source_id] = {
-            "source_id": src.id,
-            "version_id": v.id,
-            "title": src.title,
-            "category": src.category,
-            "version": v.version,
-            "approval_number": v.approval_number,
-            "excerpt": v.content_text,
-        }
-    return list(picked_by_source.values())
+    return facts
 
 
 def _add_event(
@@ -249,8 +241,8 @@ def create_task(
     if q is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到对应目标问题。")
 
-    facts = _approved_fact_snapshots(db, current.org_id, project.id)
-    blocked = len(facts) == 0
+    report = grounding.build_grounding(db, current.org_id, project, q)
+    blocked = report["blocked"]
 
     task = GeoTask(
         org_id=current.org_id,
@@ -258,7 +250,7 @@ def create_task(
         question_id=q.id,
         current_step=1 if not blocked else 0,
         status="blocked_missing_facts" if blocked else "queued",
-        missing_facts=["当前项目尚无已审核且在有效期内的医美事实资料，请先前往「权威事实库」审核签发。"] if blocked else [],
+        missing_facts=[report["block_reason"]] if blocked else [],
         created_by=current.user_id,
     )
     db.add(task)
@@ -271,12 +263,8 @@ def create_task(
         agent_name="GroundingAgent",
         step_index=1,
         event_status="blocked" if blocked else "done",
-        summary=(
-            "未检索到已审核且未过期的权威事实资料，已按合规红线中断任务。"
-            if blocked
-            else f"已检索到 {len(facts)} 份已审核医美事实资料，等待执行起草。"
-        ),
-        payload={"approved_fact_count": len(facts)},
+        summary=grounding.summary_line(report),
+        payload=grounding.event_payload(report),
     )
     record_audit(
         db,
@@ -291,29 +279,86 @@ def create_task(
     return [t for t in list_tasks(db, current, project_id) if t.id == task.id][0]
 
 
+def _check_task_runnable(db: Session, task: GeoTask) -> None:
+    """Refuse to start a run that would duplicate work or race with a run in progress."""
+    if task.status in RUNNABLE_TASK_STATUSES:
+        return
+    if task.status == "running":
+        updated = _aware_utc(task.updated_at)
+        if updated is not None and utc_now() - updated > STALE_RUNNING_AFTER:
+            return  # a crashed/abandoned run: allow a retry instead of locking the task forever
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该任务正在执行中，请稍候再查看结果。")
+    draft = db.get(GeoDraft, task.draft_id) if task.draft_id else None
+    if draft is not None and draft.status == "rejected":
+        return  # reviewer rejected the draft: a fresh draft is the expected next step
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="该任务已生成草稿，请在「审校台」处理；如需重新起草，请先驳回当前草稿。",
+    )
+
+
+def _observation_dicts(observations: list[GeoObservation]) -> list[dict]:
+    return [
+        {
+            "platform": o.platform,
+            "mentioned": o.mentioned,
+            "brand_rank": o.brand_rank,
+            "official_cited": o.official_cited,
+            "risk_level": o.risk_level,
+            "inaccurate_flag": o.inaccurate_flag,
+            "inaccurate_reason": o.inaccurate_reason,
+            "competitors_found": o.competitors_found or [],
+            "competitor_ranks": o.competitor_ranks or {},
+            "sentiment": o.sentiment,
+        }
+        for o in observations
+    ]
+
+
+def _mark_task_failed(db: Session, org_id: str, task_id: str, summary: str) -> None:
+    task = db.get(GeoTask, task_id)
+    if task is None:
+        return
+    task.status = "failed"
+    _add_event(
+        db,
+        org_id=org_id,
+        task_id=task_id,
+        agent_name="ContentAgent",
+        step_index=3,
+        event_status="failed",
+        summary=summary,
+    )
+    db.commit()
+
+
 def run_task_pipeline(
     db: Session, current: CurrentUser, project_id: str, task_id: str, payload: TaskRunRequest
 ) -> dict:
     project = _get_project(db, current, project_id)
+    _ensure_project_active(project)
     task = db.scalar(
-        select(GeoTask).where(
+        select(GeoTask)
+        .where(
             GeoTask.id == task_id,
             GeoTask.org_id == current.org_id,
             GeoTask.project_id == project.id,
         )
+        .with_for_update()
     )
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到对应优化任务。")
     q = db.get(GeoQuestion, task.question_id)
     if q is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="关联问题不存在。")
+    _check_task_runnable(db, task)
 
-    # Step 1: Re-check approved facts (allows unlocking previously blocked tasks once approved)
-    facts = _approved_fact_snapshots(db, current.org_id, project.id)
-    if not facts:
+    # Step 1: Re-select and freeze facts for this question (facts may have changed since the task was created)
+    report = grounding.build_grounding(db, current.org_id, project, q)
+    if report["blocked"]:
         task.status = "blocked_missing_facts"
         task.current_step = 0
-        task.missing_facts = ["当前项目仍缺少已审核且在有效期内的医美权威事实，禁止无依据起草。"]
+        task.missing_facts = [report["block_reason"]]
         _add_event(
             db,
             org_id=current.org_id,
@@ -321,11 +366,13 @@ def run_task_pipeline(
             agent_name="GroundingAgent",
             step_index=1,
             event_status="blocked",
-            summary="复核仍无已审核事实资料，继续阻断。",
+            summary=grounding.summary_line(report),
+            payload=grounding.event_payload(report),
         )
         db.commit()
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=task.missing_facts[0])
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=report["block_reason"])
 
+    facts = grounding.snapshots_for_revision(report)
     task.missing_facts = []
     task.current_step = 1
     task.status = "running"
@@ -335,12 +382,41 @@ def run_task_pipeline(
         task_id=task.id,
         agent_name="GroundingAgent",
         step_index=1,
-        event_status="done",
-        summary=f"已冻结 {len(facts)} 份已审核医美事实快照。",
-        payload={"sources": [{"title": f["title"], "version": f["version"]} for f in facts]},
+        event_status="warn" if any(w["severity"] == "warn" for w in report["warnings"]) else "done",
+        summary=grounding.summary_line(report),
+        payload=grounding.event_payload(report),
     )
+    # Claim the task before the slow model call so a double-click / second tab gets a 409
+    # instead of a second paid generation.
+    db.commit()
 
-    # Step 2: Summarize latest monitoring evidence for this question
+    claimed_task_id = task.id
+    try:
+        return _run_agents_after_grounding(db, current, project, task, q, facts, report, payload)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - never leave a task stuck in "running"
+        logger.exception("workflow pipeline crashed for task %s", claimed_task_id)
+        db.rollback()
+        _mark_task_failed(
+            db, current.org_id, claimed_task_id, f"流水线内部错误（{type(exc).__name__}），任务已标记失败，可重试。"
+        )
+        raise HTTPException(status_code=500, detail="流水线执行出现内部错误，任务已标记失败，请重试。") from exc
+
+
+def _run_agents_after_grounding(
+    db: Session,
+    current: CurrentUser,
+    project: GeoProject,
+    task: GeoTask,
+    q: GeoQuestion,
+    facts: list[dict],
+    report: dict,
+    payload: TaskRunRequest,
+) -> dict:
+    project_id = project.id
+
+    # ---- Step 2 · DiagnosisAgent: structured, deterministic gap analysis (no LLM) ----
     recent_obs = db.scalars(
         select(GeoObservation)
         .where(
@@ -349,16 +425,9 @@ def run_task_pipeline(
             GeoObservation.status == "ok",
         )
         .order_by(GeoObservation.created_at.desc())
-        .limit(4)
+        .limit(40)
     ).all()
-    diag_summary = (
-        "；".join(
-            f"{o.platform}({'已提及' if o.mentioned else '未提及'}/{'P0误述' if o.risk_level == 'p0' else '正常'})"
-            for o in recent_obs
-        )
-        if recent_obs
-        else "尚无历史监测样本，按标准医美客观信源结构起草。"
-    )
+    diagnosis = logic.build_diagnosis(_observation_dicts(recent_obs), brand_name=project.brand_name)
     task.current_step = 2
     _add_event(
         db,
@@ -367,31 +436,40 @@ def run_task_pipeline(
         agent_name="DiagnosisAgent",
         step_index=2,
         event_status="done",
-        summary=f"回答诊断汇总：{diag_summary}",
+        summary=f"回答诊断汇总：{diagnosis['summary']}",
+        payload={
+            "diagnosis": {
+                k: diagnosis[k]
+                for k in (
+                    "sample_count",
+                    "mention_rate",
+                    "official_cited_rate",
+                    "p0_count",
+                    "p1_count",
+                    "gaps",
+                    "focus",
+                    "misstatements",
+                    "top_competitors",
+                )
+            }
+        },
     )
 
-    # Step 3: Call real tiered ModelGateway (Strong tier) to draft compliant GEO content
+    # ---- Step 3 · ContentAgent: one Strong-tier call, optionally one bounded repair pass ----
     pack = load_domain_pack(project.domain_pack_id)
-    forbidden = "、".join(pack.get("guardrails", {}).get("hard_block_terms", []))
-    facts_text = "\n".join(
-        f"[{idx + 1}] ({f['category']} · v{f['version']}) {f['title']}：{f['excerpt']}"
-        for idx, f in enumerate(facts)
-    )
-    system_prompt = (
-        "你是国内合规医疗美容企业的 GEO 内容起草专家。"
-        "严格遵守以下铁律：\n"
-        "1. 只能依据提供的【已审核权威事实】写作，禁止编造任何未给出的价格、参数、资质、案例或疗效；\n"
-        "2. 严禁出现任何广告法/医疗广告红线禁用词：" + forbidden + "；\n"
-        "3. 必须包含客观的适用边界/禁忌提示与面诊评估免责声明，并按 [1][2] 标注事实来源；\n"
-        "4. 输出结构清晰、适合大模型引用的 Markdown。"
-    )
-    user_prompt = (
-        f"机构/院区：{project.clinic_name or project.brand_name}（城市：{project.city or '未填'}）\n"
-        f"目标问题：{q.text}\n"
-        f"目标模板：{payload.template_type} ｜ 发布渠道：{payload.channel}\n"
-        f"监测诊断参考：{diag_summary}\n\n"
-        f"【已审核权威事实】\n{facts_text}\n\n"
-        "请基于以上事实起草一份高质量、客观合规的 GEO 信源内容（Markdown 格式）。"
+    tpl = logic.resolve_template(pack, payload.template_type, payload.channel)
+    forbidden = pack.get("guardrails", {}).get("hard_block_terms", [])
+    facts_text, gap_notice = grounding.render_prompt_blocks(report)
+    if gap_notice:
+        facts_text += f"\n\n【事实缺口】{gap_notice}\n（缺口部分不得编造，请写“资料未披露”或建议面诊确认。）"
+    system_prompt = logic.build_system_prompt(forbidden)
+    user_prompt = logic.build_user_prompt(
+        clinic=project.clinic_name or project.brand_name,
+        city=project.city or "",
+        question=q.text,
+        tpl=tpl,
+        diagnosis_prompt=diagnosis["prompt_text"],
+        facts_text=facts_text,
     )
 
     try:
@@ -418,6 +496,57 @@ def run_task_pipeline(
         db.commit()
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
+    content = model_res.content
+    guardrail_report = scan_medical_text(content, domain_id=project.domain_pack_id)
+    validation = logic.validate_draft(content, facts)
+    prompt_tokens = model_res.prompt_tokens or 0
+    completion_tokens = model_res.completion_tokens or 0
+    latency_ms = model_res.latency_ms
+    attempts = 1
+    repair_info: dict | None = None
+
+    needs_repair = (not guardrail_report["passed"]) or bool(
+        validation["invalid_citations"] or validation["ungrounded_numbers"]
+    )
+    if needs_repair and get_settings().workflow_auto_repair_enabled:
+        attempts = 2
+        try:
+            fix = call_tiered_model(
+                db,
+                org_id=current.org_id,
+                project_id=project.id,
+                tier="strong",
+                operation="geo_content_repair",
+                system_prompt=system_prompt,
+                user_prompt=logic.build_repair_prompt(
+                    draft_md=content,
+                    findings=guardrail_report["findings"],
+                    issues=validation["issues"],
+                    facts_text=facts_text,
+                ),
+            )
+            prompt_tokens += fix.prompt_tokens or 0
+            completion_tokens += fix.completion_tokens or 0
+            latency_ms += fix.latency_ms
+            new_report = scan_medical_text(fix.content, domain_id=project.domain_pack_id)
+            new_validation = logic.validate_draft(fix.content, facts)
+            before = (guardrail_report["block_count"], len(validation["issues"]))
+            after = (new_report["block_count"], len(new_validation["issues"]))
+            accepted = after < before  # fewer redlines first, then fewer grounding issues
+            repair_info = {
+                "attempted": True,
+                "accepted": accepted,
+                "blocks_before": before[0],
+                "blocks_after": after[0],
+                "issues_before": before[1],
+                "issues_after": after[1],
+            }
+            if accepted:
+                content, guardrail_report, validation = fix.content, new_report, new_validation
+        except ModelGatewayError as exc:
+            # The first draft already exists and is safe to hand to a human: keep it, record why.
+            repair_info = {"attempted": True, "accepted": False, "error": str(exc)}
+
     task.current_step = 3
     _add_event(
         db,
@@ -426,35 +555,54 @@ def run_task_pipeline(
         agent_name="ContentAgent",
         step_index=3,
         event_status="done",
-        summary=f"已由 {model_res.provider}/{model_res.model} 完成起草。",
+        summary=(
+            f"已由 {model_res.provider}/{model_res.model} 完成起草"
+            + ("，并经 1 次自动修订。" if repair_info and repair_info.get("accepted") else "。")
+            + (f"（{tpl['note']}）" if tpl["note"] else "")
+        ),
         payload={
             "provider": model_res.provider,
             "model": model_res.model,
-            "prompt_tokens": model_res.prompt_tokens,
-            "completion_tokens": model_res.completion_tokens,
-            "latency_ms": model_res.latency_ms,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "latency_ms": latency_ms,
+            "attempts": attempts,
+            "template": {"id": tpl["template_id"], "channel": tpl["channel"], "note": tpl["note"]},
+            **({"repair": repair_info} if repair_info else {}),
         },
     )
 
-    # Step 4: Deterministic medical compliance guardrail scan
-    guardrail_report = scan_medical_text(model_res.content, domain_id=project.domain_pack_id)
+    # ---- Step 4 · ComplianceAgent: guardrail result (already computed on the final text) ----
+    guardrail_report = {
+        **guardrail_report,
+        "grounding": validation,
+        **({"repair": repair_info} if repair_info else {}),
+    }
     task.current_step = 4
+    clean = guardrail_report["passed"] and validation["ok"]
+    if clean:
+        compliance_summary = "医美合规红线与隐私脱敏扫描 0 拦截，溯源校验通过，已转入人工终审台。"
+    elif guardrail_report["passed"]:
+        compliance_summary = (
+            f"红线扫描 0 拦截，但溯源校验有 {len(validation['issues'])} 项提示，已转入人工终审台重点核对。"
+        )
+    else:
+        compliance_summary = f"检测到 {guardrail_report['block_count']} 项红线拦截，已锁定签发按钮待人工修改。"
     _add_event(
         db,
         org_id=current.org_id,
         task_id=task.id,
         agent_name="ComplianceAgent",
         step_index=4,
-        event_status="done" if guardrail_report["passed"] else "warn",
-        summary=(
-            "医美合规红线与隐私脱敏扫描 0 拦截，已转入人工终审台。"
-            if guardrail_report["passed"]
-            else f"检测到 {guardrail_report['block_count']} 项红线拦截，已锁定签发按钮待人工修改。"
-        ),
-        payload={"block_count": guardrail_report["block_count"]},
+        event_status="done" if clean else "warn",
+        summary=compliance_summary,
+        payload={
+            "block_count": guardrail_report["block_count"],
+            "validation_issue_codes": [i["code"] for i in validation["issues"]],
+        },
     )
 
-    # Step 5: Persist immutable draft + revision with frozen source snapshots
+    # ---- Step 5 · persist immutable draft + revision with frozen source snapshots ----
     draft = GeoDraft(
         org_id=current.org_id,
         project_id=project.id,
@@ -472,7 +620,7 @@ def run_task_pipeline(
         org_id=current.org_id,
         draft_id=draft.id,
         revision=1,
-        body_md=model_res.content,
+        body_md=content,
         source_snapshots=facts,
         guardrail_report=guardrail_report,
         created_by=current.user_id,
@@ -499,7 +647,12 @@ def run_task_pipeline(
         action="geo_task.draft_generated",
         target_type="geo_draft",
         target_id=draft.id,
-        detail={"task_id": task.id, "model": f"{model_res.provider}/{model_res.model}"},
+        detail={
+            "task_id": task.id,
+            "model": f"{model_res.provider}/{model_res.model}",
+            "attempts": attempts,
+            "repair_accepted": bool(repair_info and repair_info.get("accepted")),
+        },
     )
     db.commit()
 
@@ -733,12 +886,21 @@ def approve_draft(
 
     # Re-scan defensively before final legal sign-off
     scan = scan_medical_text(latest.body_md, domain_id=project.domain_pack_id)
-    latest.guardrail_report = scan
+    # Re-scan replaces the verdict but keeps the grounding/repair notes recorded at generation time.
+    latest.guardrail_report = {**(latest.guardrail_report or {}), **scan}
     if not scan["passed"]:
         db.commit()
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"医美合规护栏拦截：存在 {scan['block_count']} 项红线禁用词或隐私信息，消除前禁止签发。",
+        )
+
+    stale = grounding.verify_snapshot(db, current.org_id, latest.source_snapshots or [])
+    if stale:
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="稿件引用的事实已不再有效，不能签发：" + "；".join(stale) + "。请更新事实库后重新起草或修订。",
         )
 
     latest.approved_by = current.user_id

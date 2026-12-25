@@ -1,8 +1,10 @@
 import type {
   AgentsOverview,
+  AgentTrace,
   AnalysisRunSummary,
   AuthSession,
   ComplianceScanResult,
+  DiagnosisPreview,
   DiagnosisResult,
   DisambiguationRulesPayload,
   DisambiguationRulesResponse,
@@ -527,8 +529,20 @@ export const api = {
     request<AgentsOverview>(`/api/v1/geo/projects/${projectId}/workflow/agents`),
   gatewayOverview: (projectId: string) =>
     request<GatewayOverview>(`/api/v1/geo/projects/${projectId}/workflow/gateway`),
-  groundingPreview: (projectId: string) =>
-    request<GroundingPreview>(`/api/v1/geo/projects/${projectId}/workflow/agents/grounding/preview`),
+  agentTaskTrace: (projectId: string, taskId: string) =>
+    request<AgentTrace>(`/api/v1/geo/projects/${projectId}/workflow/agents/tasks/${taskId}/trace`),
+  diagnosisPreview: (projectId: string, questionId?: string) =>
+    request<DiagnosisPreview>(
+      `/api/v1/geo/projects/${projectId}/workflow/agents/diagnosis/preview${
+        questionId ? `?question_id=${encodeURIComponent(questionId)}` : ''
+      }`
+    ),
+  groundingPreview: (projectId: string, questionId?: string) =>
+    request<GroundingPreview>(
+      `/api/v1/geo/projects/${projectId}/workflow/agents/grounding/preview${
+        questionId ? `?question_id=${encodeURIComponent(questionId)}` : ''
+      }`
+    ),
   complianceTryScan: (projectId: string, text: string) =>
     request<ComplianceScanResult>(`/api/v1/geo/projects/${projectId}/workflow/agents/compliance/scan`, {
       method: 'POST',

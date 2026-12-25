@@ -1,7 +1,8 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   Activity,
   AlertTriangle,
+  CircleSlash,
   Anchor,
   ArrowRight,
   CheckCircle2,
@@ -25,11 +26,17 @@ import type {
   AgentsOverview,
   ComplianceScanResult,
   GeoProject,
+  DiagnosisPreview,
+  GeoQuestionItem,
   GroundingPreview,
   ModelRouteStatus,
 } from '../../../api/types';
 import type { GeoTab } from '../../../app/navigation';
 import { ScoreRing } from '../../../shared/geoCharts';
+import AgentStage from './agents/AgentStage';
+import PipelineRail from './agents/PipelineRail';
+import { CountUp, Sparkline } from './agents/widgets';
+import './agents/agents.css';
 
 const ICONS: Record<string, LucideIcon> = {
   grounding: Anchor,
@@ -96,8 +103,9 @@ function highlight(text: string, terms: string[]) {
 
 /* ---------- Try-it panels ---------- */
 
-function FactsPreviewPanel({ projectId }: { projectId: string }) {
+function FactsPreviewPanel({ projectId, questions }: { projectId: string; questions: GeoQuestionItem[] }) {
   const [data, setData] = useState<GroundingPreview | null>(null);
+  const [questionId, setQuestionId] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
@@ -105,7 +113,7 @@ function FactsPreviewPanel({ projectId }: { projectId: string }) {
     setBusy(true);
     setErr('');
     try {
-      setData(await api.groundingPreview(projectId));
+      setData(await api.groundingPreview(projectId, questionId || undefined));
     } catch (e) {
       setErr(e instanceof Error ? e.message : '预览失败');
     } finally {
@@ -125,11 +133,44 @@ function FactsPreviewPanel({ projectId }: { projectId: string }) {
           {busy ? '读取中...' : '运行预览'}
         </button>
       </div>
+      <select
+        value={questionId}
+        onChange={(e) => setQuestionId(e.target.value)}
+        aria-label="选择目标问题"
+        style={{ width: '100%', padding: '8px 10px', borderRadius: 10, background: 'var(--surface)', border: '1px solid var(--border)' }}
+      >
+        <option value="">不指定问题（查看全部可用事实）</option>
+        {questions.map((q) => (
+          <option key={q.id} value={q.id}>
+            {q.text}
+          </option>
+        ))}
+      </select>
       {err && <div className="alert error">{err}</div>}
-      {data && data.count === 0 && (
+      {data && (data.blocked || data.count === 0) && (
         <div className="ag-callout danger">
-          <AlertTriangle size={14} /> 当前没有可用事实：新任务会被强制阻断。请先到「权威事实库」审核签发资料。
+          <AlertTriangle size={14} /> {data.block_reason || '当前没有可用事实：新任务会被强制阻断。请先到「权威事实库」审核签发资料。'}
         </div>
+      )}
+      {data?.coverage && data.coverage.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }} aria-label="资料覆盖情况">
+          {data.coverage.map((c) => (
+            <span
+              key={c.code}
+              className={`badge ${c.status === 'covered' ? 'good' : c.critical ? 'warn' : ''}`}
+              title={c.status === 'covered' ? `已覆盖 ${c.count} 份` : c.critical ? '关键资料缺失' : '暂无'}
+            >
+              {c.status === 'covered' ? <CheckCircle2 size={12} /> : <CircleSlash size={12} />} {c.label}
+            </span>
+          ))}
+        </div>
+      )}
+      {data?.warnings && data.warnings.length > 0 && (
+        <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--warn)', fontSize: 12.5, lineHeight: 1.6 }}>
+          {data.warnings.map((w, i) => (
+            <li key={`${w.code}-${i}`}>{w.message}</li>
+          ))}
+        </ul>
       )}
       {data && data.count > 0 && (
         <ul className="ag-facts">
@@ -141,12 +182,31 @@ function FactsPreviewPanel({ projectId }: { projectId: string }) {
                 <div className="ag-fact-meta">
                   {f.category} · v{f.version}
                   {f.approval_number ? ` · 批文 ${f.approval_number}` : ''}
+                  {data.selected?.[i]?.reasons?.length ? ` · ${data.selected[i].reasons.join('、')}` : ''}
                 </div>
                 <p>{f.excerpt}</p>
               </div>
             </li>
           ))}
         </ul>
+      )}
+      {data?.excluded && data.excluded.length > 0 && (
+        <details>
+          <summary style={{ cursor: 'pointer', fontSize: 13 }}>{data.excluded.length} 份资料未被采用（点开看原因）</summary>
+          <ul style={{ margin: '8px 0 0', padding: 0, listStyle: 'none', display: 'grid', gap: 6, fontSize: 13 }}>
+            {data.excluded.map((x) => (
+              <li key={`${x.source_id}-${x.reason_code}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+                <strong>{x.title}</strong>
+                <span className="muted">{x.reason}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {data?.snapshot_hash && (
+        <div className="muted" style={{ fontSize: 12 }} title={data.snapshot_hash}>
+          快照指纹 {data.snapshot_hash.slice(0, 12)}…（内容一变，指纹就变）
+        </div>
       )}
     </div>
   );
@@ -264,35 +324,218 @@ function ModelRoutePanel({ routes }: { routes?: ModelRouteStatus[] }) {
   );
 }
 
+function DiagnosisTryPanel({ projectId }: { projectId: string }) {
+  const [questions, setQuestions] = useState<GeoQuestionItem[]>([]);
+  const [questionId, setQuestionId] = useState('');
+  const [data, setData] = useState<DiagnosisPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .listQuestions(projectId)
+      .then((list) => {
+        if (!alive) return;
+        setQuestions(list);
+        setQuestionId(list[0]?.id || '');
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
+
+  const run = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      setData(await api.diagnosisPreview(projectId, questionId || undefined));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '诊断预览失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const bar = (label: string, v: number | null) => (
+    <div className="ag-bar">
+      <span>{label}</span>
+      <div className="ag-bar-track">
+        <i style={{ width: `${Math.min(100, v ?? 0)}%` }} />
+      </div>
+      <strong>{v === null ? '—' : `${v}%`}</strong>
+    </div>
+  );
+
+  return (
+    <div className="ag-try">
+      <div className="ag-try-head">
+        <div>
+          <strong>试一试 · 缺口诊断预览</strong>
+          <span className="muted">对已有监测样本做一次诊断（确定性规则，不调用模型，不写库）</span>
+        </div>
+        <button type="button" className="btn primary dq-btn" onClick={() => void run()} disabled={busy || questions.length === 0}>
+          <Play size={13} />
+          {busy ? '分析中...' : '运行诊断'}
+        </button>
+      </div>
+      {questions.length === 0 ? (
+        <div className="muted">当前项目还没有监测问题，先去「监测」里添加问题。</div>
+      ) : (
+        <select className="ag-select-q" value={questionId} onChange={(e) => setQuestionId(e.target.value)}>
+          {questions.map((q) => (
+            <option key={q.id} value={q.id}>
+              {q.text}
+            </option>
+          ))}
+        </select>
+      )}
+      {err && <div className="alert error">{err}</div>}
+      {data && (
+        <div className="ag-diag">
+          {data.sample_count === 0 ? (
+            <div className="ag-callout">
+              <AlertTriangle size={14} /> 这个问题还没有有效监测样本，起草师会按标准医美信源结构写作。
+            </div>
+          ) : (
+            <>
+              {bar('品牌提及率', data.mention_rate)}
+              {bar('官方信源引用率', data.official_cited_rate)}
+              <div className="chip-row">
+                <span className="badge">{data.sample_count} 个平台样本</span>
+                <span className={`badge ${data.p0_count ? 'bad' : ''}`}>P0 误述 {data.p0_count}</span>
+                <span className={`badge ${data.p1_count ? 'warn' : ''}`}>P1 {data.p1_count}</span>
+                {data.top_competitors.slice(0, 3).map((c) => (
+                  <span key={c.name} className="badge">
+                    竞品 {c.name} ×{c.count}
+                  </span>
+                ))}
+              </div>
+            </>
+          )}
+          <div className="ag-label">将传给起草师的重点</div>
+          <ul className="ag-rules">
+            {data.focus.map((f) => (
+              <li key={f}>{f}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------- Live feed empty state ---------- */
+
+function FeedEmpty({ agents, hasAny, onStart }: { agents: AgentProfile[]; hasAny: boolean; onStart?: () => void }) {
+  if (hasAny) {
+    return (
+      <div className="ag-feed-empty muted">
+        <Gauge size={18} />
+        这位 Agent 暂无动态。
+      </div>
+    );
+  }
+  return (
+    <div className="ag-empty">
+      <div className="ag-empty-intro">
+        <span className="ag-empty-pulse">
+          <Activity size={18} />
+        </span>
+        <div>
+          <strong>等待第一个任务</strong>
+          <p>创建并执行优化任务后，每位 Agent 的每一步都会在这里实时出现。下面是它们将依次出场的顺序：</p>
+        </div>
+      </div>
+      <ol className="ag-ghost">
+        {agents.map((a, i) => {
+          const Icon = ICONS[a.id] || Sparkles;
+          return (
+            <li key={a.id} style={{ '--c': a.accent, '--i': i } as CSSProperties}>
+              <span className="ag-ghost-ico">
+                <Icon size={15} />
+              </span>
+              <div className="ag-ghost-txt">
+                <strong>{a.name}</strong>
+                <small>{a.outputs[0] || a.role}</small>
+              </div>
+              <span className="ag-ghost-step">{i + 1}</span>
+            </li>
+          );
+        })}
+      </ol>
+      {onStart && (
+        <button type="button" className="btn primary dq-btn ag-empty-cta" onClick={onStart}>
+          <Play size={13} />
+          去创建优化任务
+        </button>
+      )}
+    </div>
+  );
+}
+
 /* ---------- Main ---------- */
+
+const POLL_MS = 12000;
 
 interface Props {
   project: GeoProject;
+  questions?: GeoQuestionItem[];
   modelRoutes?: ModelRouteStatus[];
   onNavigate: (tab: GeoTab) => void;
+  /** Optional: jump to the task queue so the empty feed can offer a one-click start. */
+  onCreateTask?: () => void;
 }
 
-export default function AgentStudio({ project, modelRoutes, onNavigate }: Props) {
+export default function AgentStudio({ project, questions = [], modelRoutes, onNavigate, onCreateTask }: Props) {
   const [data, setData] = useState<AgentsOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState('grounding');
   const [onlySelected, setOnlySelected] = useState(false);
+  const [freshIds, setFreshIds] = useState<Set<string>>(new Set());
+  const seenIds = useRef<Set<string> | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      setData(await api.workflowAgents(project.id));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '加载 Agent 信息失败');
-    } finally {
-      setLoading(false);
-    }
-  }, [project.id]);
+  const load = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoading(true);
+        setError('');
+      }
+      try {
+        const next = await api.workflowAgents(project.id);
+        const ids = new Set(next.activity.map((a) => a.id));
+        if (seenIds.current) {
+          const known = seenIds.current;
+          const fresh = new Set([...ids].filter((id) => !known.has(id)));
+          if (fresh.size > 0) {
+            setFreshIds(fresh);
+            window.setTimeout(() => setFreshIds(new Set()), 6000);
+          }
+        }
+        seenIds.current = ids;
+        setData(next);
+      } catch (e) {
+        if (!silent) setError(e instanceof Error ? e.message : '加载 Agent 信息失败');
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [project.id]
+  );
 
   useEffect(() => {
+    seenIds.current = null;
     void load();
+  }, [load]);
+
+  // Quiet background sync so the feed and the pipeline feel alive.
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load(true);
+    }, POLL_MS);
+    return () => window.clearInterval(t);
   }, [load]);
 
   const selected: AgentProfile | undefined = useMemo(
@@ -305,7 +548,18 @@ export default function AgentStudio({ project, modelRoutes, onNavigate }: Props)
     return onlySelected && selected ? data.activity.filter((a) => a.agent_id === selected.id) : data.activity;
   }, [data, onlySelected, selected]);
 
-  if (loading && !data) return <div className="card muted">正在召集 Agent 团队...</div>;
+  if (loading && !data) {
+    return (
+      <div className="card ags-loading">
+        <span className="ags-loading-dots">
+          <i />
+          <i />
+          <i />
+        </span>
+        正在召集 Agent 团队...
+      </div>
+    );
+  }
   if (error && !data) {
     return (
       <div className="alert error" role="alert">
@@ -317,24 +571,26 @@ export default function AgentStudio({ project, modelRoutes, onNavigate }: Props)
 
   const attention = data.agents.filter((a) => a.health !== 'ready').length;
   const st = selected.stats;
+  const finishedRuns = st.done + st.warn + st.blocked + st.failed;
 
   return (
-    <>
-      {/* ===== Team banner + pipeline ===== */}
+    <div className="ag-root">
+      {/* ===== Team banner + live pipeline ===== */}
       <section className="card ag-team">
         <div className="section-head">
           <div>
             <h3>五位 Agent，一条受控流水线</h3>
-            <span className="muted">
-              每位 Agent 只做一件事、每一步都写库留痕；最终签字的永远是人。
-            </span>
+            <span className="muted">每位 Agent 只做一件事、每一步都写库留痕；最终签字的永远是人。</span>
           </div>
           <div className="ag-team-meta">
+            <span className="ags-live" title={`每 ${POLL_MS / 1000} 秒自动同步`}>
+              <i /> 实时
+            </span>
             <span className={`badge ${attention === 0 ? 'good' : 'warn'}`}>
               {attention === 0 ? '全员在岗' : `${attention} 位需关注`}
             </span>
             <span className="badge">
-              {data.completed_tasks} / {data.total_tasks} 任务已终审
+              <CountUp value={data.completed_tasks} /> / <CountUp value={data.total_tasks} /> 任务已终审
             </span>
             <button type="button" className="btn dq-btn" onClick={() => void load()} disabled={loading}>
               <RefreshCw size={13} className={loading ? 'dq-spin' : ''} />
@@ -342,56 +598,29 @@ export default function AgentStudio({ project, modelRoutes, onNavigate }: Props)
             </button>
           </div>
         </div>
-
-        <div className="ag-pipeline" role="tablist" aria-label="Agent 流水线">
-          {data.agents.map((a, i) => (
-            <Fragment key={a.id}>
-              {i > 0 && (
-                <div className="ag-link" aria-hidden>
-                  <span className="ag-link-line" />
-                  <span className="ag-link-count">{a.stats.tasks_reached}</span>
-                  <ArrowRight size={13} />
-                </div>
-              )}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={a.id === selected.id}
-                className={`ag-node ${a.id === selected.id ? 'active' : ''}`}
-                onClick={() => setSelectedId(a.id)}
-              >
-                <span className="ag-node-top">
-                  <Avatar id={a.id} />
-                  <HealthDot health={a.health} />
-                </span>
-                <span className="ag-node-step">第 {a.step} 步</span>
-                <strong>{a.name}</strong>
-                <span className="ag-node-code">{a.codename}</span>
-                <span className={`ag-kind ${a.kind}`}>{a.kind_label}</span>
-                <span className="ag-node-stat">
-                  {a.stats.runs > 0
-                    ? `${a.stats.runs} 次 · ${a.stats.success_rate === null ? '—' : `${a.stats.success_rate}%`}`
-                    : '尚未运行'}
-                </span>
-              </button>
-            </Fragment>
-          ))}
-        </div>
-        <div className="ag-pipeline-hint muted">点击任一 Agent 查看详情</div>
+        <PipelineRail
+          projectId={project.id}
+          agents={data.agents}
+          selectedId={selected.id}
+          recentRuns={data.recent_runs ?? []}
+          onSelect={setSelectedId}
+        />
       </section>
 
-      {/* ===== Detail + activity ===== */}
+      {/* ===== Swipeable explainer ===== */}
+      <AgentStage agents={data.agents} selectedId={selected.id} onSelect={setSelectedId} />
+
+      {/* ===== Live metrics + activity ===== */}
       <div className="ag-grid">
-        <section className="card ag-detail">
+        <section className="card ag-detail" style={{ '--c': selected.accent } as CSSProperties} key={selected.id}>
           <div className="ag-detail-head">
-            <Avatar id={selected.id} size="lg" />
+            <Avatar id={selected.id} />
             <div className="ag-detail-title">
               <div className="ag-detail-name">
                 <h3>{selected.name}</h3>
                 <span className="ag-node-code">{selected.codename}</span>
                 <span className={`ag-kind ${selected.kind}`}>{selected.kind_label}</span>
               </div>
-              <p className="ag-tagline">“{selected.tagline}”</p>
             </div>
             <span className={`ag-status-chip ${selected.health}`}>
               <HealthDot health={selected.health} />
@@ -407,18 +636,20 @@ export default function AgentStudio({ project, modelRoutes, onNavigate }: Props)
               <span>成功率</span>
               <div className="ag-metric-ring">
                 <ScoreRing score={st.success_rate} size={46} />
-                <small>{st.success_rate === null ? '暂无数据' : `${st.done} / ${st.done + st.warn + st.blocked + st.failed}`}</small>
+                <small>{st.success_rate === null ? '暂无数据' : `${st.done} / ${finishedRuns}`}</small>
               </div>
             </div>
             <div className="ag-metric">
               <span>执行次数</span>
-              <strong>{st.runs}</strong>
+              <strong>
+                <CountUp value={st.runs} />
+              </strong>
               <small>{st.tasks_reached} 个任务经过</small>
             </div>
             <div className="ag-metric">
               <span>阻断 / 失败</span>
               <strong className={st.blocked + st.failed > 0 ? 'bad' : ''}>
-                {st.blocked + st.failed}
+                <CountUp value={st.blocked + st.failed} />
               </strong>
               <small>{st.warn > 0 ? `另有 ${st.warn} 次警告` : '无警告'}</small>
             </div>
@@ -436,6 +667,14 @@ export default function AgentStudio({ project, modelRoutes, onNavigate }: Props)
                 </>
               )}
             </div>
+          </div>
+
+          <div className="ags-trend">
+            <div className="ags-trend-head">
+              <span className="ag-label">近 14 天活跃度</span>
+              <small className="muted">共 {st.trend.reduce((a, b) => a + b, 0)} 次</small>
+            </div>
+            <Sparkline values={st.trend} color={selected.accent} />
           </div>
 
           <div className="ag-io">
@@ -488,7 +727,8 @@ export default function AgentStudio({ project, modelRoutes, onNavigate }: Props)
             {selected.tier && ` · ${selected.tier.toUpperCase()} 档`}
           </div>
 
-          {selected.try_it === 'facts_preview' && <FactsPreviewPanel projectId={project.id} />}
+          {selected.id === 'diagnosis' && <DiagnosisTryPanel projectId={project.id} />}
+          {selected.try_it === 'facts_preview' && <FactsPreviewPanel projectId={project.id} questions={questions} />}
           {selected.try_it === 'compliance_scan' && <ComplianceTryPanel projectId={project.id} />}
           {selected.try_it === 'model_route' && <ModelRoutePanel routes={modelRoutes} />}
           {selected.try_it === 'review_queue' && (
@@ -519,16 +759,15 @@ export default function AgentStudio({ project, modelRoutes, onNavigate }: Props)
             </label>
           </div>
           {feed.length === 0 ? (
-            <div className="ag-feed-empty muted">
-              <Gauge size={18} />
-              {data.activity.length === 0
-                ? '还没有任何 Agent 运行记录。创建并执行一个优化任务后，这里会实时出现每一步的动态。'
-                : '这位 Agent 暂无动态。'}
-            </div>
+            <FeedEmpty agents={data.agents} hasAny={data.activity.length > 0} onStart={onCreateTask} />
           ) : (
             <ol className="ag-feed-list">
-              {feed.map((ev) => (
-                <li key={ev.id} className={`ag-feed-item ${ev.status}`}>
+              {feed.map((ev, i) => (
+                <li
+                  key={ev.id}
+                  className={`ag-feed-item ${ev.status}${freshIds.has(ev.id) ? ' is-new' : ''}`}
+                  style={{ '--i': i } as CSSProperties}
+                >
                   <Avatar id={ev.agent_id} />
                   <div className="ag-feed-body">
                     <div className="ag-feed-line">
@@ -545,6 +784,6 @@ export default function AgentStudio({ project, modelRoutes, onNavigate }: Props)
           )}
         </aside>
       </div>
-    </>
+    </div>
   );
 }

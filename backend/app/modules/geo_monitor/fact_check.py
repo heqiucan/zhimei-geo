@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import logging
 import re
 
 from sqlalchemy.orm import Session
@@ -15,6 +16,8 @@ from backend.app.core.config import get_settings
 from backend.app.infra.model_gateway.gateway import ModelGatewayError, call_tiered_model
 from backend.app.infra.probes.parser import FactReviewerFn
 from backend.app.modules.knowledge.fact_queries import query_active_approved_versions
+
+logger = logging.getLogger(__name__)
 
 _JSON_BLOCK_RE = re.compile(r"\{[\s\S]*\}")
 
@@ -121,10 +124,16 @@ def build_fast_fact_reviewer(db: Session, *, org_id: str, project_id: str) -> Fa
                 system_prompt=FACT_REVIEW_SYSTEM_PROMPT,
                 user_prompt=user_prompt,
             )
-            return parse_reviewer_json(res.content)
-        except ModelGatewayError:
+            parsed = parse_reviewer_json(res.content)
+            if parsed is None:
+                logger.warning("fact reviewer returned unparseable output (project %s): %.120r", project_id, res.content)
+            return parsed
+        except ModelGatewayError as exc:
+            # Degrade to rule-based analysis only, but leave a trace so silent degradation is visible.
+            logger.warning("fact reviewer unavailable (project %s): %s", project_id, exc)
             return None
-        except Exception:
+        except Exception:  # noqa: BLE001
+            logger.exception("fact reviewer crashed (project %s)", project_id)
             return None
 
     return _review

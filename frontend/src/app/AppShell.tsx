@@ -129,7 +129,7 @@ export default function AppShell({
                     key={item.id}
                     type="button"
                     disabled={disabled}
-                    title={collapsed ? item.label : undefined}
+                    title={item.label}
                     aria-current={isActive ? 'page' : undefined}
                     className={`geo-nav-item ${isActive ? 'active' : ''}`}
                     onClick={() => onNavigate(item.id)}

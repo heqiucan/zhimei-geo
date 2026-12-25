@@ -1220,6 +1220,8 @@ export interface AgentStats {
   avg_latency_ms: number | null;
   total_tokens: number;
   last_run_at: string | null;
+  /** Runs per day for the last 14 days, oldest first. */
+  trend: number[];
 }
 
 export interface AgentProfile {
@@ -1238,6 +1240,10 @@ export interface AgentProfile {
   outputs: string[];
   guardrails: string[];
   try_it: 'facts_preview' | 'compliance_scan' | 'model_route' | 'review_queue' | null;
+  accent: string;
+  mascot: 'anchor' | 'radar' | 'scribe' | 'shield' | 'gatekeeper';
+  walkthrough: { title: string; body: string }[];
+  example: { input: string; output: string };
   health: AgentHealth;
   health_note: string;
   stats: AgentStats;
@@ -1261,11 +1267,76 @@ export interface AgentsOverview {
   completed_tasks: number;
   agents: AgentProfile[];
   activity: AgentActivityItem[];
+  recent_runs: AgentRecentRun[];
+}
+
+export interface AgentRecentRun {
+  task_id: string;
+  status: string;
+  question_text: string;
+  created_at: string | null;
+  steps: { step: number; agent_id: string; status: string }[];
+}
+
+export interface AgentTraceStep {
+  step: number;
+  agent_id: string;
+  agent_name: string;
+  codename: string;
+  kind: string;
+  status: string;
+  summary: string;
+  duration_ms: number | null;
+  tokens: number;
+  at: string | null;
+}
+
+export interface AgentTrace {
+  task_id: string;
+  status: string;
+  question_text: string;
+  total_ms: number;
+  total_tokens: number;
+  steps: AgentTraceStep[];
+}
+
+export interface DiagnosisPreview {
+  question_id: string;
+  question_text: string;
+  sample_count: number;
+  mention_rate: number | null;
+  official_cited_rate: number | null;
+  p0_count: number;
+  p1_count: number;
+  gaps: string[];
+  focus: string[];
+  misstatements: { platform: string; severity: string; reason: string }[];
+  top_competitors: { name: string; count: number }[];
+  platforms: { platform: string; mentioned: boolean; brand_rank: number | null; risk_level: string; official_cited: boolean; sentiment: string }[];
+  summary: string;
+}
+
+export interface GroundingFactReport {
+  title: string;
+  category: string;
+  version: number;
+  approval_number?: string;
+  score: number;
+  reasons: string[];
 }
 
 export interface GroundingPreview {
   count: number;
   items: { title: string; category: string; version: number; approval_number: string; excerpt: string }[];
+  question_id?: string | null;
+  selected?: GroundingFactReport[];
+  excluded?: { source_id: string; title: string; category: string; reason_code: string; reason: string }[];
+  coverage?: { code: string; label: string; status: 'covered' | 'missing'; critical: boolean; count: number }[];
+  gaps?: string[];
+  warnings?: { code: string; severity: string; message: string }[];
+  blocked?: boolean;
+  block_reason?: string;
+  snapshot_hash?: string;
 }
 
 export interface ComplianceScanResult {

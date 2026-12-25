@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     monitor_max_concurrent_batches: int = 2
     monitor_fact_llm_review_enabled: bool = True
 
+    # Workflow ContentAgent: one bounded auto-revision when the first draft fails guardrails/grounding
+    workflow_auto_repair_enabled: bool = True
+
     # AI model configuration
     model_fast_primary: str = "deepseek:deepseek-flash"
     model_fast_fallback: str = ""

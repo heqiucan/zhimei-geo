@@ -165,7 +165,9 @@ def test_workflow_blocks_without_approved_facts_and_enforces_guardrail_gate(clie
     session = get_session_factory()()
     try:
         call_count = session.scalar(select(func.count(ModelCallLog.id)).where(ModelCallLog.org_id == seeded_orgs["org_a"]))
-        assert call_count == 1
+        # 1 draft call + 1 bounded auto-repair attempt (the fake model returns the same redline text,
+        # so the repair is discarded and the original draft is kept for the human reviewer)
+        assert call_count == 2
     finally:
         session.close()
 

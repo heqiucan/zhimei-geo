@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
+from backend.app.core.ttl_cache import TTLCache
 from backend.app.core.security import CurrentUser, get_current_user, require_roles
 from backend.app.modules.geo_monitor import (
     citation_gap_service,
@@ -87,6 +88,10 @@ def monitor_summary(
     return service.get_monitor_summary(db, current, project_id)
 
 
+# The dashboard recomputes everything from raw observations (O(rows)); identical requests share one result.
+_OVERVIEW_CACHE = TTLCache(ttl_seconds=15.0, max_entries=128)
+
+
 @router.get("/overview", response_model=MonitorOverviewResponse)
 def monitor_overview(
     project_id: str,
@@ -105,17 +110,26 @@ def monitor_overview(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="时间窗口 days 仅支持 7、30 或 90。",
         )
-    return overview_service.build_monitor_overview(
-        db,
-        current,
-        project_id,
-        days=days,
-        service_line=service_line,
-        intent=intent,
-        platform=platform,
-        pool=pool,
-        analysis_version=analysis_version,
-        reanalyze_run_id=reanalyze_run_id,
+    # Access check first: a cached answer must never be served to someone without access.
+    project = overview_service._get_project(db, current, project_id)
+    key = (
+        current.org_id, project.id, days, service_line, intent, platform, pool, analysis_version, reanalyze_run_id,
+        overview_service.data_fingerprint(db, current.org_id, project.id),
+    )
+    return _OVERVIEW_CACHE.get_or_compute(
+        key,
+        lambda: overview_service.build_monitor_overview(
+            db,
+            current,
+            project_id,
+            days=days,
+            service_line=service_line,
+            intent=intent,
+            platform=platform,
+            pool=pool,
+            analysis_version=analysis_version,
+            reanalyze_run_id=reanalyze_run_id,
+        ),
     )
 
 
