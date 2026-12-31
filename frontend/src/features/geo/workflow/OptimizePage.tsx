@@ -167,13 +167,7 @@ export default function OptimizePage({ project, canRun, onNavigate }: OptimizePa
           }}
         />
       ) : subTab === 'agents' ? (
-        <AgentStudio
-          project={project}
-          questions={questions}
-          modelRoutes={statusInfo?.model_routes}
-          onNavigate={onNavigate}
-          onCreateTask={() => setSubTab('tasks')}
-        />
+        <AgentStudio project={project} modelRoutes={statusInfo?.model_routes} onNavigate={onNavigate} />
       ) : subTab === 'gateway' ? (
         <GatewayPanel project={project} />
       ) : (

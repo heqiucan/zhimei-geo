@@ -82,22 +82,3 @@
   .zhimei-geo-root .geo-topbar :is(.quota-pill, .dev-chip, .badge) { display: none; }
   .zhimei-geo-root .main-container { padding-inline: 12px; min-width: 0; }
 }
-
-/* ---------- sidebar: no sideways scrolling, long labels wrap ---------- */
-.zhimei-geo-root .geo-sidebar { width: clamp(212px, 16vw, 250px); }
-.zhimei-geo-root .geo-sidebar.collapsed { width: 68px; }
-.zhimei-geo-root .geo-sidebar-nav { overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; }
-.zhimei-geo-root .geo-nav-item { white-space: normal; text-align: left; line-height: 1.3; padding-block: 8px; min-width: 0; }
-.zhimei-geo-root .geo-nav-item span { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
-.zhimei-geo-root .geo-sidebar-top { min-width: 0; }
-.zhimei-geo-root .geo-project-select { min-width: 0; text-overflow: ellipsis; }
-.zhimei-geo-root .brand-meta { min-width: 0; }
-.zhimei-geo-root .brand-meta strong { overflow: hidden; text-overflow: ellipsis; }
-
-/* ---------- top bar wraps instead of scrolling; page padding scales ---------- */
-.zhimei-geo-root .geo-topbar { overflow-x: visible; }
-.zhimei-geo-root .main-container { padding: clamp(12px, 2vw, 24px); }
-@media (max-width: 1180px) {
-  .zhimei-geo-root .geo-topbar { height: auto; min-height: 54px; flex-wrap: wrap; padding: 8px clamp(12px, 2vw, 24px); row-gap: 6px; }
-  .zhimei-geo-root .geo-topbar .topbar-right { flex-wrap: wrap !important; flex-shrink: 1 !important; margin-left: auto; }
-}

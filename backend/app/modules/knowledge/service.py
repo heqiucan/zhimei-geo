@@ -18,7 +18,6 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from backend.app.core.audit import record_audit
-from backend.app.core.ttl_cache import TTLCache
 from backend.app.core.database import utc_now
 from backend.app.core.models import (
     GeoObservation,
@@ -100,18 +99,7 @@ def _extract_observation_misstated_fact_ids(obs: GeoObservation) -> set[str]:
     return set()
 
 
-_MISSTATEMENT_CACHE = TTLCache(ttl_seconds=15.0, max_entries=256)
-
-
 def _project_misstatement_counts(db: Session, org_id: str, project_id: str) -> dict[str, int]:
-    # Scans every flagged observation; share one result while the underlying data is unchanged.
-    from backend.app.modules.geo_monitor.overview_service import data_fingerprint
-
-    key = (org_id, project_id, data_fingerprint(db, org_id, project_id))
-    return _MISSTATEMENT_CACHE.get_or_compute(key, lambda: _compute_misstatement_counts(db, org_id, project_id))
-
-
-def _compute_misstatement_counts(db: Session, org_id: str, project_id: str) -> dict[str, int]:
     rows = db.scalars(
         select(GeoObservation)
         .join(GeoQuestion, GeoObservation.question_id == GeoQuestion.id)

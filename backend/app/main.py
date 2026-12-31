@@ -15,7 +15,6 @@ from fastapi.staticfiles import StaticFiles
 from backend.app.core.bootstrap import initialize_runtime_database
 from backend.app.core.config import REPO_ROOT, get_settings, validate_jwt_secret
 from backend.app.core.database import configure_database
-from backend.app.core.hardening import HSTS, SECURITY_HEADERS, is_production, validate_production_settings
 
 logger = logging.getLogger(__name__)
 from backend.app.modules.auth.router import router as auth_router
@@ -35,8 +34,6 @@ def create_app(
 ) -> FastAPI:
     settings = get_settings()
     validate_jwt_secret(settings)
-    validate_production_settings(settings)
-    production = is_production(settings)
     explicit_db = database_url is not None
     runtime_db_state: dict[str, str | None] = {
         "db_mode": "sqlite" if (database_url or settings.database_url).startswith("sqlite") else "postgresql",
@@ -66,20 +63,7 @@ def create_app(
         version="0.1.0",
         description="国内大型医美集团 AI 搜索可见性监测与事实驱动合规内容优化平台（可插拔 GEO 模块）",
         lifespan=lifespan,
-        # The interactive API docs list every endpoint; do not publish them on the internet.
-        docs_url=None if production else "/docs",
-        redoc_url=None if production else "/redoc",
-        openapi_url=None if production else "/openapi.json",
     )
-
-    @app.middleware("http")
-    async def _security_headers(request, call_next):
-        response = await call_next(request)
-        for name, value in SECURITY_HEADERS.items():
-            response.headers.setdefault(name, value)
-        if production:
-            response.headers.setdefault("Strict-Transport-Security", HSTS)
-        return response
 
     @app.exception_handler(DataError)
     async def _data_error_handler(request, exc: DataError):  # noqa: ARG001

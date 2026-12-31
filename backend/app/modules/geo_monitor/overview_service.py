@@ -53,30 +53,6 @@ def _get_project(db: Session, current: CurrentUser, project_id: str) -> GeoProje
     return project
 
 
-def data_fingerprint(db: Session, org_id: str, project_id: str) -> tuple:
-    """Cheap summary of everything the overview reads; changes whenever the dashboard could change."""
-    obs = db.execute(
-        select(func.count(GeoObservation.id), func.max(GeoObservation.created_at))
-        .join(GeoQuestion, GeoObservation.question_id == GeoQuestion.id)
-        .where(GeoObservation.org_id == org_id, GeoQuestion.project_id == project_id)
-    ).one()
-    ana = db.execute(
-        select(
-            func.count(GeoObservationAnalysis.id),
-            func.max(GeoObservationAnalysis.created_at),
-            func.max(GeoObservationAnalysis.reviewed_at),  # human review edits a row in place
-        ).where(
-            GeoObservationAnalysis.org_id == org_id, GeoObservationAnalysis.project_id == project_id
-        )
-    ).one()
-    qs = db.execute(
-        select(func.count(GeoQuestion.id), func.max(GeoQuestion.updated_at)).where(
-            GeoQuestion.org_id == org_id, GeoQuestion.project_id == project_id
-        )
-    ).one()
-    return tuple(obs) + tuple(ana) + tuple(qs)
-
-
 def _pct(num: int, denom: int) -> float | None:
     if denom <= 0:
         return None
